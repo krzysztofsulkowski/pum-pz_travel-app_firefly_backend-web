@@ -8,7 +8,7 @@ using Firefly.Api.Services.Interfaces;
 using Firefly.Api.Services.Results;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
-using System.Security.Claims;
+using System.Net;
 
 namespace Firefly.Api.Services.Auth;
 
@@ -20,6 +20,7 @@ public class UserManagementService : IUserManagementService
     private readonly RoleManager<IdentityRole<Guid>> _roleManager;
     private readonly IEmailService _emailService;
     private readonly IConfiguration _configuration;
+    private readonly ICurrentUserService _currentUserService;
 
     private const string ObjectName = "User";
 
@@ -29,7 +30,8 @@ public class UserManagementService : IUserManagementService
         UserManager<ApplicationUser> userManager,
         RoleManager<IdentityRole<Guid>> roleManager,
         IEmailService emailService,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        ICurrentUserService currentUserService)
     {
         _context = context;
         _logger = logger;
@@ -37,23 +39,31 @@ public class UserManagementService : IUserManagementService
         _roleManager = roleManager;
         _emailService = emailService;
         _configuration = configuration;
+        _currentUserService = currentUserService;
     }
 
-    public async Task<ServiceResult<List<IdentityRole<Guid>>>> GetAllRolesAsync()
+    public async Task<ServiceResult<List<RoleDto>>> GetAllRolesAsync(CancellationToken cancellationToken = default)
     {
         try
         {
-            var roles = await _roleManager.Roles.AsNoTracking().ToListAsync();
-            return ServiceResult<List<IdentityRole<Guid>>>.Success(roles);
+            var roles = await _roleManager.Roles
+                .AsNoTracking()
+                .OrderBy(r => r.Name)
+                .Select(r => new RoleDto(r.Id, r.Name ?? string.Empty))
+                .ToListAsync(cancellationToken);
+
+            return ServiceResult<List<RoleDto>>.Success(roles);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Wystąpił błąd podczas pobierania ról.");
-            return ServiceResult<List<IdentityRole<Guid>>>.Failure(CommonErrors.FetchFailed("Roles"));
+            return ServiceResult<List<RoleDto>>.Failure(CommonErrors.FetchFailed("Roles"));
         }
     }
 
-    public async Task<ServiceResult<PagedResult<UserDto>>> GetAllUsersAsync(PagedQueryDto query)
+    public async Task<ServiceResult<PagedResult<UserDto>>> GetAllUsersAsync(
+        PagedQueryDto query,
+        CancellationToken cancellationToken = default)
     {
         try
         {
@@ -61,47 +71,57 @@ public class UserManagementService : IUserManagementService
             var pageSize = Math.Clamp(query.PageSize <= 0 ? 10 : query.PageSize, 1, 100);
             var now = DateTimeOffset.UtcNow;
 
-            var usersQuery =
-                from u in _context.Users.AsNoTracking()
-                join ur in _context.UserRoles on u.Id equals ur.UserId into userRoles
-                from ur in userRoles.DefaultIfEmpty()
-                join r in _context.Roles on ur.RoleId equals r.Id into roles
-                from r in roles.DefaultIfEmpty()
-                select new UserDto
-                {
-                    UserId = u.Id,
-                    UserName = u.UserName ?? string.Empty,
-                    Email = u.Email ?? string.Empty,
-                    AvatarUrl = u.AvatarUrl,
-                    RoleId = r != null ? (Guid?)r.Id : null,
-                    RoleName = r == null ? string.Empty : r.Name ?? string.Empty,
-                    EmailConfirmed = u.EmailConfirmed,
-                    IsLocked = u.LockoutEnabled && u.LockoutEnd != null && u.LockoutEnd > now
-                };
+            IQueryable<ApplicationUser> usersQuery = _context.Users.AsNoTracking();
 
             if (!string.IsNullOrWhiteSpace(query.Search))
             {
                 var pattern = query.Search.Trim().ToContainsPattern();
                 usersQuery = usersQuery.Where(u =>
-                    EF.Functions.ILike(u.UserName, pattern, "\\") ||
-                    EF.Functions.ILike(u.Email, pattern, "\\"));
+                    (u.UserName != null && EF.Functions.ILike(u.UserName, pattern, "\\")) ||
+                    (u.Email != null && EF.Functions.ILike(u.Email, pattern, "\\")));
             }
 
             var descending = string.Equals(query.SortDirection, "desc", StringComparison.OrdinalIgnoreCase);
-            var ordered = (query.SortBy?.Trim().ToLowerInvariant()) switch
+            IOrderedQueryable<ApplicationUser> ordered = (query.SortBy?.Trim().ToLowerInvariant()) switch
             {
-                "email" => descending ? usersQuery.OrderByDescending(u => u.Email) : usersQuery.OrderBy(u => u.Email),
-                "rolename" or "role" => descending ? usersQuery.OrderByDescending(u => u.RoleName) : usersQuery.OrderBy(u => u.RoleName),
-                "islocked" => descending ? usersQuery.OrderByDescending(u => u.IsLocked) : usersQuery.OrderBy(u => u.IsLocked),
-                _ => descending ? usersQuery.OrderByDescending(u => u.UserName) : usersQuery.OrderBy(u => u.UserName)
+                "email" => descending
+                    ? usersQuery.OrderByDescending(u => u.Email)
+                    : usersQuery.OrderBy(u => u.Email),
+                "rolename" or "role" => descending
+                    ? usersQuery.OrderByDescending(u => u.UserRoles.OrderBy(ur => ur.Role.Name).Select(ur => ur.Role.Name).FirstOrDefault())
+                    : usersQuery.OrderBy(u => u.UserRoles.OrderBy(ur => ur.Role.Name).Select(ur => ur.Role.Name).FirstOrDefault()),
+                "islocked" => descending
+                    ? usersQuery.OrderByDescending(u => u.LockoutEnabled && u.LockoutEnd != null && u.LockoutEnd > now)
+                    : usersQuery.OrderBy(u => u.LockoutEnabled && u.LockoutEnd != null && u.LockoutEnd > now),
+                _ => descending
+                    ? usersQuery.OrderByDescending(u => u.UserName)
+                    : usersQuery.OrderBy(u => u.UserName)
             };
 
-            var totalCount = await usersQuery.CountAsync();
+            var totalCount = await usersQuery.CountAsync(cancellationToken);
+
             var pagedItems = await ordered
-                .ThenBy(u => u.UserId)
+                .ThenBy(u => u.Id)
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
-                .ToListAsync();
+                .Select(u => new UserDto
+                {
+                    UserId = u.Id,
+                    UserName = u.UserName ?? string.Empty,
+                    Email = u.Email ?? string.Empty,
+                    AvatarUrl = u.AvatarUrl,
+                    RoleId = u.UserRoles
+                        .OrderBy(ur => ur.Role.Name)
+                        .Select(ur => (Guid?)ur.RoleId)
+                        .FirstOrDefault(),
+                    RoleName = u.UserRoles
+                        .OrderBy(ur => ur.Role.Name)
+                        .Select(ur => ur.Role.Name)
+                        .FirstOrDefault() ?? string.Empty,
+                    EmailConfirmed = u.EmailConfirmed,
+                    IsLocked = u.LockoutEnabled && u.LockoutEnd != null && u.LockoutEnd > now
+                })
+                .ToListAsync(cancellationToken);
 
             return ServiceResult<PagedResult<UserDto>>.Success(new PagedResult<UserDto>
             {
@@ -118,102 +138,95 @@ public class UserManagementService : IUserManagementService
         }
     }
 
-    public async Task<ServiceResult> LockUser(Guid userId, Guid currentUserId)
+    public async Task<ServiceResult<UserDto>> GetUserByIdAsync(Guid userId, CancellationToken cancellationToken = default)
     {
-        if (userId == currentUserId)
-        {
-            return ServiceResult.Failure(UserManagementErrors.CannotLockSelf());
-        }
-
         try
         {
-            var user = await _userManager.FindByIdAsync(userId.ToString());
-            if (user == null)
-                return ServiceResult.NotFound(CommonErrors.NotFound(ObjectName, userId.ToString()));
+            var now = DateTimeOffset.UtcNow;
 
-            await _userManager.SetLockoutEnabledAsync(user, true);
-            await _userManager.SetLockoutEndDateAsync(user, DateTimeOffset.MaxValue);
+            var userDto = await _context.Users
+                .AsNoTracking()
+                .Where(u => u.Id == userId)
+                .Select(u => new UserDto
+                {
+                    UserId = u.Id,
+                    UserName = u.UserName ?? string.Empty,
+                    Email = u.Email ?? string.Empty,
+                    AvatarUrl = u.AvatarUrl,
+                    RoleId = u.UserRoles
+                        .OrderBy(ur => ur.Role.Name)
+                        .Select(ur => (Guid?)ur.RoleId)
+                        .FirstOrDefault(),
+                    RoleName = u.UserRoles
+                        .OrderBy(ur => ur.Role.Name)
+                        .Select(ur => ur.Role.Name)
+                        .FirstOrDefault() ?? string.Empty,
+                    EmailConfirmed = u.EmailConfirmed,
+                    IsLocked = u.LockoutEnabled && u.LockoutEnd != null && u.LockoutEnd > now
+                })
+                .FirstOrDefaultAsync(cancellationToken);
 
-            var activeTokens = await _context.RefreshTokens
-                .Where(t => t.UserId == user.Id && !t.IsRevoked)
-                .ToListAsync();
-
-            var now = DateTime.UtcNow;
-            foreach (var t in activeTokens)
+            if (userDto == null)
             {
-                t.IsRevoked = true;
-                t.RevokedDate = now;
+                return ServiceResult<UserDto>.NotFound(CommonErrors.NotFound(ObjectName, userId.ToString()));
             }
-            await _context.SaveChangesAsync();
 
-            _logger.LogInformation("Użytkownik {UserId} został zablokowany, a jego sesje zerwane.", userId);
-            return ServiceResult.Success();
+            return ServiceResult<UserDto>.Success(userDto);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Błąd blokowania konta użytkownika {UserId}", userId);
-            return ServiceResult.Failure(CommonErrors.UpdateFailed(ObjectName, userId.ToString(), "Błąd blokowania konta."));
+            _logger.LogError(ex, "Błąd pobierania użytkownika {UserId}", userId);
+            return ServiceResult<UserDto>.Failure(CommonErrors.FetchFailed(ObjectName));
         }
     }
 
-    public async Task<ServiceResult> UnlockUser(Guid userId)
+    public async Task<ServiceResult<UserDto>> CreateUserAsync(CreateUserDto model, CancellationToken cancellationToken = default)
     {
-        try
-        {
-            var user = await _userManager.FindByIdAsync(userId.ToString());
-            if (user == null)
-                return ServiceResult.NotFound(CommonErrors.NotFound(ObjectName, userId.ToString()));
-
-            await _userManager.SetLockoutEndDateAsync(user, null);
-
-            _logger.LogInformation("Użytkownik {UserId} został odblokowany.", userId);
-            return ServiceResult.Success();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Błąd odblokowywania użytkownika {UserId}", userId);
-            return ServiceResult.Failure(CommonErrors.UpdateFailed(ObjectName, userId.ToString(), "Błąd odblokowania konta."));
-        }
-    }
-
-    public async Task<ServiceResult<UserDto>> CreateUser(UserDto user, ClaimsPrincipal currentUser)
-    {
-        if (string.IsNullOrWhiteSpace(user.Email))
+        if (string.IsNullOrWhiteSpace(model.Email))
         {
             return ServiceResult<UserDto>.Failure(AuthErrors.EmailRequired());
         }
 
-        if (user.RoleId is null || user.RoleId == Guid.Empty)
+        if (model.RoleId == Guid.Empty)
         {
-            return ServiceResult<UserDto>.Failure("Nieprawidłowy identyfikator roli.");
+            return ServiceResult<UserDto>.Failure(CommonErrors.BadRequest("Nieprawidłowy identyfikator roli."));
         }
 
-        var roleGuid = user.RoleId.Value;
-
-        await using var transaction = await _context.Database.BeginTransactionAsync();
+        await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            var cleanEmail = user.Email.Trim().ToLowerInvariant();
-            var existingUserByEmail = await _userManager.FindByEmailAsync(cleanEmail);
-            if (existingUserByEmail != null)
-                return ServiceResult<UserDto>.Failure(AuthErrors.UserAlreadyExists());
+            var cleanEmail = model.Email.Trim().ToLowerInvariant();
+            if (await _userManager.FindByEmailAsync(cleanEmail) != null)
+            {
+                return ServiceResult<UserDto>.Failure(AuthErrors.UserAlreadyExists(), HttpStatusCode.Conflict);
+            }
 
-            var role = await _context.Roles.FindAsync(roleGuid);
+            var role = await _context.Roles
+                .AsNoTracking()
+                .FirstOrDefaultAsync(r => r.Id == model.RoleId, cancellationToken);
+
             if (role == null || string.IsNullOrEmpty(role.Name))
-                return ServiceResult<UserDto>.Failure(UserManagementErrors.RoleNotFound(roleGuid.ToString()));
+            {
+                return ServiceResult<UserDto>.NotFound(UserManagementErrors.RoleNotFound(model.RoleId.ToString()));
+            }
 
             var isRoleAdmin = string.Equals(role.Name, "Administrator", StringComparison.OrdinalIgnoreCase);
-
-            if (isRoleAdmin && (currentUser == null || !currentUser.IsInRole("Administrator")))
+            if (isRoleAdmin && !_currentUserService.IsInRole("Administrator"))
             {
-                _logger.LogWarning("Użytkownik bez uprawnień próbował utworzyć admina.");
-                return ServiceResult<UserDto>.Failure(UserManagementErrors.CannotCreateAdminWithoutPrivileges());
+                _logger.LogWarning("Użytkownik {UserId} bez uprawnień próbował utworzyć admina.", _currentUserService.UserId);
+                return ServiceResult<UserDto>.Failure(
+                    UserManagementErrors.CannotCreateAdminWithoutPrivileges(),
+                    HttpStatusCode.Forbidden);
             }
+
+            var desiredUserName = string.IsNullOrWhiteSpace(model.UserName)
+                ? cleanEmail.Split('@')[0]
+                : model.UserName.Trim();
 
             var newUser = new ApplicationUser
             {
                 Email = cleanEmail,
-                UserName = string.IsNullOrWhiteSpace(user.UserName) ? cleanEmail.Split('@')[0] : user.UserName.Trim(),
+                UserName = desiredUserName,
                 EmailConfirmed = false
             };
 
@@ -236,34 +249,48 @@ public class UserManagementService : IUserManagementService
                 _configuration,
                 token,
                 newUser.Email!,
-                isAdmin: isRoleAdmin
-            );
+                isAdmin: isRoleAdmin);
 
-            var emailResult = await _emailService.SendAccountSetupAsync(newUser.Email!, newUser.UserName ?? newUser.Email!, setupUrl);
+            var emailResult = await _emailService.SendAccountSetupAsync(
+                newUser.Email!,
+                newUser.UserName ?? newUser.Email!,
+                setupUrl,
+                cancellationToken);
+
             if (!emailResult.IsSuccess)
             {
                 return ServiceResult<UserDto>.Failure("Nie udało się wysłać e-maila z linkiem. Konto nie zostało utworzone.");
             }
 
-            await transaction.CommitAsync();
+            await transaction.CommitAsync(cancellationToken);
 
-            user.UserId = newUser.Id;
-            user.UserName = newUser.UserName;
-            user.Email = newUser.Email;
-            user.RoleName = role.Name;
-            user.EmailConfirmed = false;
-            return ServiceResult<UserDto>.Success(user);
+            return ServiceResult<UserDto>.Success(new UserDto
+            {
+                UserId = newUser.Id,
+                UserName = newUser.UserName ?? string.Empty,
+                Email = newUser.Email ?? string.Empty,
+                AvatarUrl = newUser.AvatarUrl,
+                RoleId = role.Id,
+                RoleName = role.Name,
+                EmailConfirmed = false,
+                IsLocked = false
+            });
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Błąd podczas tworzenia użytkownika {Email}", user.Email);
-            return ServiceResult<UserDto>.Failure(CommonErrors.InternalServerError("Błąd zapisu nowego użytkownika."));
+            _logger.LogError(ex, "Błąd podczas tworzenia użytkownika {Email}", model.Email);
+            return ServiceResult<UserDto>.Failure(
+                CommonErrors.InternalServerError("Błąd zapisu nowego użytkownika."),
+                HttpStatusCode.InternalServerError);
         }
     }
 
-    public async Task<ServiceResult> UpdateUser(UserDto model)
+    public async Task<ServiceResult> UpdateUserAsync(
+        Guid userId,
+        UpdateUserDto model,
+        CancellationToken cancellationToken = default)
     {
-        if (model.UserId is null || model.UserId == Guid.Empty)
+        if (userId == Guid.Empty)
         {
             return ServiceResult.Failure(CommonErrors.BadRequest("Nieprawidłowy identyfikator użytkownika."));
         }
@@ -273,33 +300,42 @@ public class UserManagementService : IUserManagementService
             return ServiceResult.Failure(AuthErrors.EmailRequired());
         }
 
-        if (model.RoleId is null || model.RoleId == Guid.Empty)
+        if (model.RoleId == Guid.Empty)
         {
-            return ServiceResult.Failure("Nieprawidłowy identyfikator roli.");
+            return ServiceResult.Failure(CommonErrors.BadRequest("Nieprawidłowy identyfikator roli."));
         }
 
-        var userId = model.UserId.Value;
-        var roleGuid = model.RoleId.Value;
-
-        await using var transaction = await _context.Database.BeginTransactionAsync();
+        await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
         try
         {
             var user = await _userManager.FindByIdAsync(userId.ToString());
             if (user == null)
+            {
                 return ServiceResult.NotFound(CommonErrors.NotFound(ObjectName, userId.ToString()));
+            }
 
-            var role = await _context.Roles.FindAsync(roleGuid);
+            var role = await _context.Roles
+                .AsNoTracking()
+                .FirstOrDefaultAsync(r => r.Id == model.RoleId, cancellationToken);
+
             if (role == null || string.IsNullOrEmpty(role.Name))
-                return ServiceResult.Failure(UserManagementErrors.RoleNotFound(roleGuid.ToString()));
+            {
+                return ServiceResult.NotFound(UserManagementErrors.RoleNotFound(model.RoleId.ToString()));
+            }
 
+            var shouldRevokeSessions = false;
             var cleanEmail = model.Email.Trim().ToLowerInvariant();
+
             if (!string.Equals(user.Email, cleanEmail, StringComparison.OrdinalIgnoreCase))
             {
                 var existingUserWithNewEmail = await _userManager.FindByEmailAsync(cleanEmail);
                 if (existingUserWithNewEmail != null && existingUserWithNewEmail.Id != user.Id)
                 {
-                    return ServiceResult.Failure(AuthErrors.UserAlreadyExists());
+                    return ServiceResult.Failure(AuthErrors.UserAlreadyExists(), HttpStatusCode.Conflict);
                 }
+
+               
+                var wasEmailConfirmed = user.EmailConfirmed;
 
                 var setEmailResult = await _userManager.SetEmailAsync(user, cleanEmail);
                 if (!setEmailResult.Succeeded)
@@ -307,24 +343,35 @@ public class UserManagementService : IUserManagementService
                     var errors = string.Join(", ", setEmailResult.Errors.Select(e => e.Description));
                     return ServiceResult.Failure(UserManagementErrors.UpdateFailed(errors));
                 }
-            }
 
-            if (!string.IsNullOrWhiteSpace(model.UserName))
-            {
-                var cleanUserName = model.UserName.Trim();
-                if (!string.Equals(user.UserName, cleanUserName, StringComparison.Ordinal))
+                if (wasEmailConfirmed)
                 {
-                    var setNameResult = await _userManager.SetUserNameAsync(user, cleanUserName);
-                    if (!setNameResult.Succeeded)
+                    user.EmailConfirmed = true;
+                    var confirmUpdate = await _userManager.UpdateAsync(user);
+                    if (!confirmUpdate.Succeeded)
                     {
-                        var errors = string.Join(", ", setNameResult.Errors.Select(e => e.Description));
+                        var errors = string.Join(", ", confirmUpdate.Errors.Select(e => e.Description));
                         return ServiceResult.Failure(UserManagementErrors.UpdateFailed(errors));
                     }
+                }
+
+                shouldRevokeSessions = true;
+            }
+
+            var cleanUserName = model.UserName.Trim();
+            if (!string.IsNullOrWhiteSpace(cleanUserName) &&
+                !string.Equals(user.UserName, cleanUserName, StringComparison.Ordinal))
+            {
+                var setNameResult = await _userManager.SetUserNameAsync(user, cleanUserName);
+                if (!setNameResult.Succeeded)
+                {
+                    var errors = string.Join(", ", setNameResult.Errors.Select(e => e.Description));
+                    return ServiceResult.Failure(UserManagementErrors.UpdateFailed(errors));
                 }
             }
 
             var currentRoles = await _userManager.GetRolesAsync(user);
-            if (!currentRoles.Contains(role.Name))
+            if (!currentRoles.Contains(role.Name, StringComparer.OrdinalIgnoreCase))
             {
                 if (currentRoles.Count > 0)
                 {
@@ -343,67 +390,90 @@ public class UserManagementService : IUserManagementService
                     return ServiceResult.Failure(UserManagementErrors.UpdateFailed(errors));
                 }
 
-                var activeTokens = await _context.RefreshTokens
-                    .Where(t => t.UserId == user.Id && !t.IsRevoked)
-                    .ToListAsync();
-
-                var now = DateTime.UtcNow;
-                foreach (var t in activeTokens)
-                {
-                    t.IsRevoked = true;
-                    t.RevokedDate = now;
-                }
-                await _context.SaveChangesAsync();
+                shouldRevokeSessions = true;
             }
 
-            await transaction.CommitAsync();
+            if (shouldRevokeSessions)
+            {
+                await _userManager.UpdateSecurityStampAsync(user);
+                await RevokeUserRefreshTokensAsync(user.Id, cancellationToken);
+            }
+
+            await transaction.CommitAsync(cancellationToken);
             return ServiceResult.Success();
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Błąd aktualizacji użytkownika {UserId}", userId);
-            return ServiceResult.Failure(CommonErrors.UpdateFailed(ObjectName, userId.ToString()));
+            return ServiceResult.Failure(
+                CommonErrors.UpdateFailed(ObjectName, userId.ToString()),
+                HttpStatusCode.InternalServerError);
         }
     }
 
-    public async Task<ServiceResult<UserDto>> GetUserById(Guid userId)
+    public async Task<ServiceResult> LockUserAsync(Guid userId, CancellationToken cancellationToken = default)
     {
+        if (userId == _currentUserService.UserId)
+        {
+            return ServiceResult.Failure(UserManagementErrors.CannotLockSelf());
+        }
+
+        await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            var now = DateTimeOffset.UtcNow;
-            var userDto = await (
-                from u in _context.Users.AsNoTracking()
-                where u.Id == userId
-                join ur in _context.UserRoles on u.Id equals ur.UserId into urGroup
-                from ur in urGroup.DefaultIfEmpty()
-                join r in _context.Roles on ur.RoleId equals r.Id into rGroup
-                from r in rGroup.DefaultIfEmpty()
-                select new UserDto
-                {
-                    UserId = u.Id,
-                    UserName = u.UserName ?? string.Empty,
-                    Email = u.Email ?? string.Empty,
-                    AvatarUrl = u.AvatarUrl,
-                    RoleId = r != null ? (Guid?)r.Id : null,
-                    RoleName = r != null ? r.Name ?? string.Empty : string.Empty,
-                    EmailConfirmed = u.EmailConfirmed,
-                    IsLocked = u.LockoutEnabled && u.LockoutEnd != null && u.LockoutEnd > now
-                }
-            ).FirstOrDefaultAsync();
+            var user = await _userManager.FindByIdAsync(userId.ToString());
+            if (user == null)
+            {
+                return ServiceResult.NotFound(CommonErrors.NotFound(ObjectName, userId.ToString()));
+            }
 
-            if (userDto == null)
-                return ServiceResult<UserDto>.NotFound(CommonErrors.NotFound(ObjectName, userId.ToString()));
+            await _userManager.SetLockoutEnabledAsync(user, true);
+            await _userManager.SetLockoutEndDateAsync(user, DateTimeOffset.MaxValue);
+            await _userManager.UpdateSecurityStampAsync(user);
+            await RevokeUserRefreshTokensAsync(user.Id, cancellationToken);
 
-            return ServiceResult<UserDto>.Success(userDto);
+            await transaction.CommitAsync(cancellationToken);
+
+            _logger.LogInformation("Użytkownik {UserId} został zablokowany, a jego sesje zerwane.", userId);
+            return ServiceResult.Success();
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Błąd pobierania użytkownika {UserId}", userId);
-            return ServiceResult<UserDto>.Failure(CommonErrors.FetchFailed(ObjectName));
+            _logger.LogError(ex, "Błąd blokowania konta użytkownika {UserId}", userId);
+            return ServiceResult.Failure(
+                CommonErrors.UpdateFailed(ObjectName, userId.ToString(), "Błąd blokowania konta."),
+                HttpStatusCode.InternalServerError);
         }
     }
 
-    public async Task<ServiceResult> ResendSetupLinkAsync(Guid userId)
+    public async Task<ServiceResult> UnlockUserAsync(Guid userId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        try
+        {
+            var user = await _userManager.FindByIdAsync(userId.ToString());
+            if (user == null)
+            {
+                return ServiceResult.NotFound(CommonErrors.NotFound(ObjectName, userId.ToString()));
+            }
+
+            await _userManager.SetLockoutEndDateAsync(user, null);
+            await _userManager.ResetAccessFailedCountAsync(user);
+
+            _logger.LogInformation("Użytkownik {UserId} został odblokowany.", userId);
+            return ServiceResult.Success();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Błąd odblokowywania użytkownika {UserId}", userId);
+            return ServiceResult.Failure(
+                CommonErrors.UpdateFailed(ObjectName, userId.ToString(), "Błąd odblokowania konta."),
+                HttpStatusCode.InternalServerError);
+        }
+    }
+
+    public async Task<ServiceResult> ResendSetupLinkAsync(Guid userId, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -426,14 +496,13 @@ public class UserManagementService : IUserManagementService
                 _configuration,
                 token,
                 user.Email!,
-                isAdmin: isRoleAdmin
-            );
+                isAdmin: isRoleAdmin);
 
             var emailResult = await _emailService.SendAccountSetupAsync(
                 user.Email!,
                 user.UserName ?? user.Email!,
-                setupUrl
-            );
+                setupUrl,
+                cancellationToken);
 
             if (!emailResult.IsSuccess)
             {
@@ -446,7 +515,20 @@ public class UserManagementService : IUserManagementService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Błąd ponownego wysyłania linku aktywacyjnego dla {UserId}", userId);
-            return ServiceResult.Failure(CommonErrors.InternalServerError("Błąd podczas ponownego wysyłania linku."));
+            return ServiceResult.Failure(
+                CommonErrors.InternalServerError("Błąd podczas ponownego wysyłania linku."),
+                HttpStatusCode.InternalServerError);
         }
+    }
+
+    private Task RevokeUserRefreshTokensAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var now = DateTime.UtcNow;
+        return _context.RefreshTokens
+            .Where(t => t.UserId == userId && !t.IsRevoked)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(t => t.IsRevoked, true)
+                .SetProperty(t => t.RevokedDate, now),
+                cancellationToken);
     }
 }

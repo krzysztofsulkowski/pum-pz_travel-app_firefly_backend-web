@@ -23,11 +23,17 @@ public class EmailService : IEmailService
         _configuration = configuration;
     }
 
-    public async Task<ServiceResult> SendContactMessageToAdminAsync(ContactMessageDto message)
+    public async Task<ServiceResult> SendContactMessageToAdminAsync(
+        string senderEmail,
+        string senderName,
+        ContactMessageDto message,
+        CancellationToken cancellationToken = default)
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(message.Email) || string.IsNullOrWhiteSpace(message.Message))
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (string.IsNullOrWhiteSpace(senderEmail) || string.IsNullOrWhiteSpace(message.Message))
             {
                 return ServiceResult.Failure("Adres e-mail oraz treść wiadomości są wymagane.");
             }
@@ -51,8 +57,10 @@ public class EmailService : IEmailService
                 .Replace("\r", " ")
                 .Replace("\n", " ");
 
-            var cleanUserEmail = message.Email.Trim();
-            var safeName = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(message.Name) ? "Użytkownik" : message.Name.Trim());
+            var cleanUserEmail = senderEmail.Trim();
+            var cleanUserName = string.IsNullOrWhiteSpace(senderName) ? "Użytkownik" : senderName.Trim();
+
+            var safeName = WebUtility.HtmlEncode(cleanUserName);
             var safeEmail = WebUtility.HtmlEncode(cleanUserEmail);
             var safeSubject = WebUtility.HtmlEncode(rawSubject);
             var safeMessage = WebUtility.HtmlEncode(message.Message.Trim()).Replace("\n", "<br/>");
@@ -74,9 +82,13 @@ public class EmailService : IEmailService
             ";
 
             await _emailSender.SendEmailAsync(adminEmail, emailSubject, emailBody);
-            await SendContactConfirmationToUserAsync(cleanUserEmail, message.Name, safeSubject, safeMessage);
+            await SendContactConfirmationToUserAsync(cleanUserEmail, cleanUserName, safeSubject, safeMessage);
 
             return ServiceResult.Success();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -85,7 +97,11 @@ public class EmailService : IEmailService
         }
     }
 
-    public Task<ServiceResult> SendAccountSetupAsync(string recipientEmail, string userName, string setupUrl)
+    public Task<ServiceResult> SendAccountSetupAsync(
+        string recipientEmail,
+        string userName,
+        string setupUrl,
+        CancellationToken cancellationToken = default)
         => SendTemplateAsync(
             recipientEmail,
             "Firefly – ustaw hasło do swojego konta",
@@ -94,9 +110,14 @@ public class EmailService : IEmailService
             {
                 ["{UserName}"] = WebUtility.HtmlEncode(userName),
                 ["{SetupUrl}"] = WebUtility.HtmlEncode(setupUrl)
-            });
+            },
+            cancellationToken);
 
-    public Task<ServiceResult> SendPasswordResetEmailAsync(string recipientEmail, string userName, string resetUrl)
+    public Task<ServiceResult> SendPasswordResetEmailAsync(
+        string recipientEmail,
+        string userName,
+        string resetUrl,
+        CancellationToken cancellationToken = default)
         => SendTemplateAsync(
             recipientEmail,
             "Reset hasła – Firefly",
@@ -105,13 +126,18 @@ public class EmailService : IEmailService
             {
                 ["{UserName}"] = WebUtility.HtmlEncode(userName),
                 ["{CallbackUrl}"] = WebUtility.HtmlEncode(resetUrl)
-            });
+            },
+            cancellationToken);
 
-    private async Task SendContactConfirmationToUserAsync(string userEmail, string? userName, string safeSubject, string safeMessageHtml)
+    private async Task SendContactConfirmationToUserAsync(
+        string userEmail,
+        string userName,
+        string safeSubject,
+        string safeMessageHtml)
     {
         try
         {
-            var safeUserName = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(userName) ? "Użytkowniku" : userName.Trim());
+            var safeUserName = WebUtility.HtmlEncode(userName);
             const string confirmationSubject = "Potwierdzenie otrzymania wiadomości – Firefly";
             var confirmationBody = $@"
                 <div style='font-family: Arial, sans-serif; color: #1B1C18; line-height: 1.6; max-width: 600px;'>
@@ -138,7 +164,8 @@ public class EmailService : IEmailService
         string recipientEmail,
         string subject,
         string templateFileName,
-        Dictionary<string, string> placeholders)
+        Dictionary<string, string> placeholders,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -149,7 +176,7 @@ public class EmailService : IEmailService
                 return ServiceResult.Failure("Błąd szablonu wiadomości.");
             }
 
-            var body = await File.ReadAllTextAsync(templatePath);
+            var body = await File.ReadAllTextAsync(templatePath, cancellationToken);
             foreach (var (key, value) in placeholders)
             {
                 body = body.Replace(key, value);
@@ -157,6 +184,10 @@ public class EmailService : IEmailService
 
             await _emailSender.SendEmailAsync(recipientEmail, subject, body);
             return ServiceResult.Success();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
