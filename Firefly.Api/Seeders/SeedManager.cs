@@ -1,22 +1,25 @@
-﻿namespace Firefly.Api.Seeders
+﻿namespace Firefly.Api.Seeders;
+
+public class SeedManager
 {
-    public class SeedManager
+    private readonly RoleSeeder _roleSeeder;
+    private readonly AdminSeeder _adminSeeder;
+    private readonly TransportModeSeeder _transportModeSeeder;
+
+    public SeedManager(
+        RoleSeeder roleSeeder,
+        AdminSeeder adminSeeder,
+        TransportModeSeeder transportModeSeeder)
     {
-        private readonly RoleSeeder _roleSeeder;
-        private readonly AdminSeeder _adminSeeder;
+        _roleSeeder = roleSeeder;
+        _adminSeeder = adminSeeder;
+        _transportModeSeeder = transportModeSeeder;
+    }
 
-        public SeedManager(
-            RoleSeeder roleSeeder,
-            AdminSeeder adminSeeder)
-        {
-            _roleSeeder = roleSeeder;
-            _adminSeeder = adminSeeder;
-        }
-
-        public async Task Seed()
-        {
-            await _roleSeeder.SeedRolesAsync();
-            await _adminSeeder.SeedAdminAsync();
-        }
+    public async Task Seed()
+    {
+        await _roleSeeder.SeedRolesAsync();
+        await _adminSeeder.SeedAdminAsync();
+        await _transportModeSeeder.SeedTransportModesAsync();
     }
 }

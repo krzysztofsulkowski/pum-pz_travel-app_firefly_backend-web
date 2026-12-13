@@ -235,6 +235,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<RoleSeeder>();
         services.AddScoped<AdminSeeder>();
         services.AddScoped<SeedManager>();
+        services.AddScoped<TransportModeSeeder>();
 
         // Serwisy domenowe
         services.AddScoped<ICurrentUserService, CurrentUserService>();

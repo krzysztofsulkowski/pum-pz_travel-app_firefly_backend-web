@@ -46,6 +46,11 @@ namespace Firefly.Api.Migrations
                     b.Property<bool>("EmailConfirmed")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsPublic")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
                     b.Property<bool>("LockoutEnabled")
                         .HasColumnType("boolean");
 
@@ -152,6 +157,184 @@ namespace Firefly.Api.Migrations
                     b.HasIndex("UserId", "IsRevoked");
 
                     b.ToTable("RefreshTokens");
+                });
+
+            modelBuilder.Entity("Firefly.Api.Models.DatabaseModels.TransportMode", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("IsRoadRoutable")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("SortOrder");
+
+                    b.ToTable("TransportModes");
+                });
+
+            modelBuilder.Entity("Firefly.Api.Models.DatabaseModels.Trip", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTime?>("EndDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RouteGeometry")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("StartDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<double?>("TotalDistanceMeters")
+                        .HasColumnType("double precision");
+
+                    b.Property<int?>("TotalDurationSeconds")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Title");
+
+                    NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("Title"), "gin");
+                    NpgsqlIndexBuilderExtensions.HasOperators(b.HasIndex("Title"), new[] { "gin_trgm_ops" });
+
+                    b.HasIndex("UserId", "CreatedAt");
+
+                    b.HasIndex("UserId", "StartDate");
+
+                    b.ToTable("Trips");
+                });
+
+            modelBuilder.Entity("Firefly.Api.Models.DatabaseModels.TripCountry", b =>
+                {
+                    b.Property<Guid>("TripId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CountryCode")
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)");
+
+                    b.Property<string>("CountryName")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<bool>("IsTransitOnly")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("TripId", "CountryCode");
+
+                    b.HasIndex("CountryCode");
+
+                    b.ToTable("TripCountries");
+                });
+
+            modelBuilder.Entity("Firefly.Api.Models.DatabaseModels.TripStop", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ArrivalDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CountryCode")
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)");
+
+                    b.Property<string>("CountryName")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime?>("DepartureDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<double?>("DistanceFromPreviousMeters")
+                        .HasColumnType("double precision");
+
+                    b.Property<int?>("DurationFromPreviousSeconds")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ExternalPlaceId")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<double>("Latitude")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("LocationName")
+                        .HasMaxLength(250)
+                        .HasColumnType("character varying(250)");
+
+                    b.Property<double>("Longitude")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<int>("OrderIndex")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("TransportModeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("TripId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TransportModeId");
+
+                    b.HasIndex("TripId", "OrderIndex");
+
+                    b.ToTable("TripStops");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRole<System.Guid>", b =>
@@ -299,6 +482,46 @@ namespace Firefly.Api.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("Firefly.Api.Models.DatabaseModels.Trip", b =>
+                {
+                    b.HasOne("Firefly.Api.Models.DatabaseModels.ApplicationUser", "User")
+                        .WithMany("Trips")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Firefly.Api.Models.DatabaseModels.TripCountry", b =>
+                {
+                    b.HasOne("Firefly.Api.Models.DatabaseModels.Trip", "Trip")
+                        .WithMany("Countries")
+                        .HasForeignKey("TripId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Trip");
+                });
+
+            modelBuilder.Entity("Firefly.Api.Models.DatabaseModels.TripStop", b =>
+                {
+                    b.HasOne("Firefly.Api.Models.DatabaseModels.TransportMode", "TransportMode")
+                        .WithMany()
+                        .HasForeignKey("TransportModeId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Firefly.Api.Models.DatabaseModels.Trip", "Trip")
+                        .WithMany("Stops")
+                        .HasForeignKey("TripId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("TransportMode");
+
+                    b.Navigation("Trip");
+                });
+
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<System.Guid>", b =>
                 {
                     b.HasOne("Microsoft.AspNetCore.Identity.IdentityRole<System.Guid>", null)
@@ -337,7 +560,16 @@ namespace Firefly.Api.Migrations
 
             modelBuilder.Entity("Firefly.Api.Models.DatabaseModels.ApplicationUser", b =>
                 {
+                    b.Navigation("Trips");
+
                     b.Navigation("UserRoles");
+                });
+
+            modelBuilder.Entity("Firefly.Api.Models.DatabaseModels.Trip", b =>
+                {
+                    b.Navigation("Countries");
+
+                    b.Navigation("Stops");
                 });
 #pragma warning restore 612, 618
         }
