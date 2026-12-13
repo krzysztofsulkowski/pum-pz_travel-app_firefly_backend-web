@@ -5,6 +5,7 @@ using Firefly.Api.Services.Auth;
 using Firefly.Api.Services.Email;
 using Firefly.Api.Services.Interfaces;
 using Firefly.Api.Services.Storage;
+using Firefly.Api.Services.Trips;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.UI.Services;
@@ -244,6 +245,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IEmailService, EmailService>();
         services.AddScoped<IEmailSender, EmailSender>();
         services.AddScoped<IProfileService, ProfileService>();
+        services.AddScoped<ITripService, TripService>();
 
         services.Configure<FileStorageSettings>(configuration.GetSection(FileStorageSettings.SectionName));
         services.AddHttpClient<IFileStorageService, FileStorageService>();
