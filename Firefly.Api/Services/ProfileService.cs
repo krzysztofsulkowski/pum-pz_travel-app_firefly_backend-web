@@ -49,7 +49,9 @@ public class ProfileService : IProfileService
                 Id = u.Id,
                 UserName = u.UserName ?? string.Empty,
                 Email = u.Email ?? string.Empty,
-                AvatarUrl = u.AvatarUrl
+                AvatarUrl = u.AvatarUrl,
+                IsPublic = u.IsPublic,
+                HasPassword = u.PasswordHash != null
             })
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -102,18 +104,35 @@ public class ProfileService : IProfileService
             }
         }
 
+        var requiresUserUpdate = false;
+
         if (!string.IsNullOrWhiteSpace(uploadedAvatarUrl))
         {
             user.AvatarUrl = uploadedAvatarUrl;
+            requiresUserUpdate = true;
+        }
 
+        if (dto.IsPublic.HasValue && dto.IsPublic.Value != user.IsPublic)
+        {
+            user.IsPublic = dto.IsPublic.Value;
+            requiresUserUpdate = true;
+        }
+
+        if (requiresUserUpdate)
+        {
             var updateResult = await _userManager.UpdateAsync(user);
             if (!updateResult.Succeeded)
             {
-                await _fileStorageService.DeleteFileAsync(uploadedAvatarUrl);
-                return ServiceResult<UpdateProfileResponseDto>.Failure("Nie udało się zaktualizować zdjęcia profilowego.");
+                if (!string.IsNullOrWhiteSpace(uploadedAvatarUrl))
+                {
+                    await _fileStorageService.DeleteFileAsync(uploadedAvatarUrl);
+                }
+
+                var errors = string.Join(", ", updateResult.Errors.Select(e => e.Description));
+                return ServiceResult<UpdateProfileResponseDto>.Failure($"Nie udało się zaktualizować profilu: {errors}");
             }
 
-            if (!string.IsNullOrWhiteSpace(previousAvatarUrl))
+            if (!string.IsNullOrWhiteSpace(uploadedAvatarUrl) && !string.IsNullOrWhiteSpace(previousAvatarUrl))
             {
                 await _fileStorageService.DeleteFileAsync(previousAvatarUrl);
             }
@@ -121,7 +140,86 @@ public class ProfileService : IProfileService
 
         _logger.LogInformation("Zaktualizowano profil użytkownika {UserId}", userId);
 
-        return ServiceResult<UpdateProfileResponseDto>.Success(new UpdateProfileResponseDto(user.AvatarUrl, user.UserName));
+        return ServiceResult<UpdateProfileResponseDto>.Success(
+            new UpdateProfileResponseDto(user.AvatarUrl, user.UserName, user.IsPublic));
+    }
+
+    public async Task<ServiceResult<UpdateProfileVisibilityDto>> UpdateVisibilityAsync(
+        bool isPublic,
+        CancellationToken cancellationToken = default)
+    {
+        var userId = _currentUserService.UserId;
+
+        var updatedRows = await _context.Users
+            .Where(u => u.Id == userId)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(u => u.IsPublic, isPublic),
+                cancellationToken);
+
+        if (updatedRows == 0)
+        {
+            return ServiceResult<UpdateProfileVisibilityDto>.NotFound(CommonErrors.NotFound("User", userId));
+        }
+
+        _logger.LogInformation("Zmieniono widoczność profilu użytkownika {UserId} na {IsPublic}", userId, isPublic);
+        return ServiceResult<UpdateProfileVisibilityDto>.Success(new UpdateProfileVisibilityDto(isPublic));
+    }
+
+    public async Task<ServiceResult> ChangePasswordAsync(
+        ChangePasswordDto dto,
+        CancellationToken cancellationToken = default)
+    {
+        var userId = _currentUserService.UserId;
+        var user = await _userManager.FindByIdAsync(userId.ToString());
+        if (user == null)
+        {
+            return ServiceResult.NotFound(CommonErrors.NotFound("User", userId));
+        }
+
+        var hasPassword = await _userManager.HasPasswordAsync(user);
+
+        await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
+
+        IdentityResult passwordResult;
+        if (hasPassword)
+        {
+            if (string.IsNullOrWhiteSpace(dto.CurrentPassword))
+            {
+                return ServiceResult.Failure(CommonErrors.BadRequest("Aktualne hasło jest wymagane."));
+            }
+
+            if (string.Equals(dto.CurrentPassword, dto.NewPassword, StringComparison.Ordinal))
+            {
+                return ServiceResult.Failure(CommonErrors.BadRequest("Nowe hasło musi być inne niż aktualne."));
+            }
+
+            passwordResult = await _userManager.ChangePasswordAsync(user, dto.CurrentPassword, dto.NewPassword);
+        }
+        else
+        {          
+            passwordResult = await _userManager.AddPasswordAsync(user, dto.NewPassword);
+        }
+
+        if (!passwordResult.Succeeded)
+        {
+            var errors = string.Join(", ", passwordResult.Errors.Select(e => e.Description));
+            return ServiceResult.Failure(errors);
+        }
+
+        await _userManager.UpdateSecurityStampAsync(user);
+
+        var now = DateTime.UtcNow;
+        await _context.RefreshTokens
+            .Where(t => t.UserId == user.Id && !t.IsRevoked)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(t => t.IsRevoked, true)
+                .SetProperty(t => t.RevokedDate, now),
+                cancellationToken);
+
+        await transaction.CommitAsync(cancellationToken);
+
+        _logger.LogInformation("Użytkownik {UserId} zmienił hasło i odświeżył sesje.", userId);
+        return ServiceResult.Success();
     }
 
     public async Task<ServiceResult> SendContactMessageAsync(

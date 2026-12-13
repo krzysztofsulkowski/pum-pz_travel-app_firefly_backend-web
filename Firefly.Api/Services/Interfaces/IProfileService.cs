@@ -8,5 +8,7 @@ public interface IProfileService
 {
     Task<ServiceResult<UserProfileDto>> GetProfileAsync(CancellationToken cancellationToken = default);
     Task<ServiceResult<UpdateProfileResponseDto>> UpdateProfileAsync(UpdateProfileDto dto, CancellationToken cancellationToken = default);
+    Task<ServiceResult<UpdateProfileVisibilityDto>> UpdateVisibilityAsync(bool isPublic, CancellationToken cancellationToken = default);
+    Task<ServiceResult> ChangePasswordAsync(ChangePasswordDto dto, CancellationToken cancellationToken = default);
     Task<ServiceResult> SendContactMessageAsync(ContactMessageDto dto, CancellationToken cancellationToken = default);
 }

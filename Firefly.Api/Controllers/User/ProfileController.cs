@@ -39,6 +39,32 @@ public class ProfileController : FireflyBaseController
     public async Task<IActionResult> UpdateProfile([FromForm] UpdateProfileDto dto, CancellationToken cancellationToken)
         => HandleServiceResult(await _profileService.UpdateProfileAsync(dto, cancellationToken));
 
+    /// <summary>
+    /// Przełącza widoczność profilu (publiczny / prywatny).
+    /// </summary>
+    [HttpPatch("visibility")]
+    [ProducesResponseType(typeof(UpdateProfileVisibilityDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> UpdateVisibility(
+        [FromBody] UpdateProfileVisibilityDto dto,
+        CancellationToken cancellationToken)
+        => HandleServiceResult(await _profileService.UpdateVisibilityAsync(dto.IsPublic, cancellationToken));
+
+    /// <summary>
+    /// Zmienia hasło zalogowanego użytkownika (lub ustawia pierwsze hasło dla konta OAuth) i unieważnia aktywne sesje.
+    /// </summary>
+    [EnableRateLimiting("LoginPolicy")]
+    [HttpPut("change-password")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    public async Task<IActionResult> ChangePassword(
+        [FromBody] ChangePasswordDto dto,
+        CancellationToken cancellationToken)
+        => HandleServiceResult(await _profileService.ChangePasswordAsync(dto, cancellationToken));
+
     [EnableRateLimiting("ContactPolicy")]
     [HttpPost("contact")]
     [ProducesResponseType(StatusCodes.Status200OK)]
