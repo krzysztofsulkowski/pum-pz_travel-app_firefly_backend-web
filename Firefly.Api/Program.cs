@@ -1,8 +1,6 @@
 using Firefly.Api.Extensions;
 using Firefly.Api.Models;
 using Firefly.Api.Models.DatabaseModels;
-using Firefly.Api.Services;
-using Firefly.Api.Services.Storage;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json.Serialization;
@@ -41,7 +39,7 @@ builder.Services.AddIdentity<ApplicationUser, IdentityRole<Guid>>(options =>
 // ==========================================
 // REJESTRACJA METOD ROZSZERZAJĄCYCH (DI)
 // ==========================================
-builder.Services.AddCustomAuthentication(builder.Configuration);
+builder.Services.AddCustomAuthentication(builder.Configuration, builder.Environment);
 builder.Services.AddCustomCors(builder.Configuration);
 builder.Services.AddCustomRateLimiter();
 builder.Services.AddCustomSwagger();

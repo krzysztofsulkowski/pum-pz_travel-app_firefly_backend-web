@@ -3,6 +3,7 @@ using Firefly.Api.Models.Dto.Profile;
 using Firefly.Api.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace Firefly.Api.Controllers.Mobile;
 
@@ -16,41 +17,34 @@ namespace Firefly.Api.Controllers.Mobile;
 public class ProfileController : FireflyBaseController
 {
     private readonly IProfileService _profileService;
-    private readonly IEmailService _emailService;
 
-    public ProfileController(IProfileService profileService, IEmailService emailService)
+    public ProfileController(IProfileService profileService)
     {
         _profileService = profileService;
-        _emailService = emailService;
     }
 
     [HttpGet("me")]
     [ProducesResponseType(typeof(UserProfileDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    public async Task<IActionResult> GetMyProfile()
-    {
-        var result = await _profileService.GetProfileAsync();
-        return HandleServiceResult(result);
-    }
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetMyProfile(CancellationToken cancellationToken)
+        => HandleServiceResult(await _profileService.GetProfileAsync(cancellationToken));
 
     [HttpPut("update-profile")]
     [Consumes("multipart/form-data")]
+    [RequestSizeLimit(6 * 1024 * 1024)]
     [ProducesResponseType(typeof(UpdateProfileResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    public async Task<IActionResult> UpdateProfile([FromForm] UpdateProfileDto dto)
-    {
-        var result = await _profileService.UpdateProfileAsync(dto);
-        return HandleServiceResult(result);
-    }
+    public async Task<IActionResult> UpdateProfile([FromForm] UpdateProfileDto dto, CancellationToken cancellationToken)
+        => HandleServiceResult(await _profileService.UpdateProfileAsync(dto, cancellationToken));
 
+    [EnableRateLimiting("ContactPolicy")]
     [HttpPost("contact")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    public async Task<IActionResult> SendContactMessage([FromBody] ContactMessageDto dto)
-    {
-        var result = await _emailService.SendContactMessageToAdminAsync(dto);
-        return HandleServiceResult(result);
-    }
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    public async Task<IActionResult> SendContactMessage([FromBody] ContactMessageDto dto, CancellationToken cancellationToken)
+        => HandleServiceResult(await _profileService.SendContactMessageAsync(dto, cancellationToken));
 }

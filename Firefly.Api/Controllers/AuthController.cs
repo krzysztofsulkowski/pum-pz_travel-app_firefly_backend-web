@@ -31,13 +31,16 @@ public class AuthController : FireflyBaseController
     }
 
     /// <summary>
-    /// Rejestruje nowego użytkownika na podstawie e-maila, nazwy użytkownika i hasła oraz wysyła link potwierdzający e-mail.
+    /// Rejestruje nowego użytkownika na podstawie e-maila, nazwy użytkownika i hasła.
     /// </summary>
+    [EnableRateLimiting("RegisterPolicy")]
     [HttpPost("register")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> Register([FromBody] RegisterDto registerDto)
-        => HandleServiceResult(await _authService.RegisterAsync(registerDto));
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    public async Task<IActionResult> Register([FromBody] RegisterDto registerDto, CancellationToken cancellationToken)
+        => HandleServiceResult(await _authService.RegisterAsync(registerDto, cancellationToken));
 
     /// <summary>
     /// Loguje użytkownika przy użyciu nazwy użytkownika lub adresu e-mail oraz hasła.
@@ -45,10 +48,11 @@ public class AuthController : FireflyBaseController
     [EnableRateLimiting("LoginPolicy")]
     [HttpPost("login")]
     [ProducesResponseType(typeof(LoginResponse), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
-    public async Task<IActionResult> Login([FromBody] LoginDto loginDto)
-        => HandleServiceResult(await _authService.Login(loginDto));
+    public async Task<IActionResult> Login([FromBody] LoginDto loginDto, CancellationToken cancellationToken)
+        => HandleServiceResult(await _authService.LoginAsync(loginDto, cancellationToken));
 
     /// <summary>
     /// Loguje administratora do panelu zarządzania (wymaga roli Administrator).
@@ -56,37 +60,45 @@ public class AuthController : FireflyBaseController
     [EnableRateLimiting("LoginPolicy")]
     [HttpPost("admin-login")]
     [ProducesResponseType(typeof(LoginResponse), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
-    public async Task<IActionResult> AdminLogin([FromBody] LoginDto loginDto)
-        => HandleServiceResult(await _authService.AdminLogin(loginDto));
+    public async Task<IActionResult> AdminLogin([FromBody] LoginDto loginDto, CancellationToken cancellationToken)
+        => HandleServiceResult(await _authService.AdminLoginAsync(loginDto, cancellationToken));
 
     /// <summary>
     /// Odświeża token dostępu (JWT) przy użyciu ważnego refresh tokena (z rotacją tokena).
     /// </summary>
+    [EnableRateLimiting("RefreshTokenPolicy")]
     [HttpPost("refresh-token")]
     [ProducesResponseType(typeof(LoginResponse), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> RefreshToken([FromBody] RefreshTokenRequestDto dto)
-        => HandleServiceResult(await _authService.RefreshTokenAsync(dto));
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    public async Task<IActionResult> RefreshToken([FromBody] RefreshTokenRequestDto dto, CancellationToken cancellationToken)
+        => HandleServiceResult(await _authService.RefreshTokenAsync(dto, cancellationToken));
 
     /// <summary>
     /// Wysyła wiadomość e-mail z linkiem do zresetowania zapomnianego hasła.
     /// </summary>
+    [EnableRateLimiting("ForgotPasswordPolicy")]
     [HttpPost("forgot-password")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordDto forgotPasswordDto)
-        => HandleServiceResult(await _authService.ForgotPasswordAsync(forgotPasswordDto));
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordDto forgotPasswordDto, CancellationToken cancellationToken)
+        => HandleServiceResult(await _authService.ForgotPasswordAsync(forgotPasswordDto, cancellationToken));
 
     /// <summary>
-    /// Ustawia nowe hasło użytkownika (używane także przy pierwszym ustawieniu hasła po rejestracji).
+    /// Ustawia nowe hasło użytkownika (używane także przy pierwszym ustawieniu hasła dla konta utworzonego przez administratora).
     /// </summary>
+    [EnableRateLimiting("ForgotPasswordPolicy")]
     [HttpPost("reset-password")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> ResetPassword([FromBody] ResetPasswordDto resetPasswordDto)
-        => HandleServiceResult(await _authService.ResetPasswordAsync(resetPasswordDto));
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    public async Task<IActionResult> ResetPassword([FromBody] ResetPasswordDto resetPasswordDto, CancellationToken cancellationToken)
+        => HandleServiceResult(await _authService.ResetPasswordAsync(resetPasswordDto, cancellationToken));
 
     /// <summary>
     /// Rozpoczyna logowanie przez zewnętrznego dostawcę OAuth (np. Google).
@@ -117,7 +129,10 @@ public class AuthController : FireflyBaseController
     [AllowAnonymous]
     [ProducesResponseType(StatusCodes.Status302Found)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> ExternalLoginCallback(string? returnUrl = null, string? remoteError = null)
+    public async Task<IActionResult> ExternalLoginCallback(
+        string? returnUrl = null,
+        string? remoteError = null,
+        CancellationToken cancellationToken = default)
     {
         var frontendUrl = FrontendOriginResolver.Resolve(_configuration, returnUrl);
         if (frontendUrl is null)
@@ -132,7 +147,7 @@ public class AuthController : FireflyBaseController
             return Redirect($"{frontendUrl}/login?error={WebUtility.UrlEncode(remoteError)}");
         }
 
-        var result = await _authService.HandleExternalLoginAsync();
+        var result = await _authService.HandleExternalLoginAsync(cancellationToken);
         if (!result.IsSuccess)
         {
             return Redirect($"{frontendUrl}/login?error={WebUtility.UrlEncode(result.Error.Description)}");
@@ -150,6 +165,8 @@ public class AuthController : FireflyBaseController
     [AllowAnonymous]
     [HttpPost("logout")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public async Task<IActionResult> Logout([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RevokeTokenRequestDto? dto = null)
-        => HandleServiceResult(await _authService.LogoutAsync(dto?.RefreshToken));
+    public async Task<IActionResult> Logout(
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RevokeTokenRequestDto? dto = null,
+        CancellationToken cancellationToken = default)
+        => HandleServiceResult(await _authService.LogoutAsync(dto?.RefreshToken, cancellationToken));
 }
