@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using System.IdentityModel.Tokens.Jwt;
+using System.Net;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -21,6 +22,7 @@ public class AuthService : IAuthService
     private static readonly TimeSpan AccessTokenLifetime = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan UserRefreshTokenLifetime = TimeSpan.FromDays(14);
     private static readonly TimeSpan AdminRefreshTokenLifetime = TimeSpan.FromHours(4);
+    private static readonly TimeSpan ConcurrentRefreshGraceWindow = TimeSpan.FromSeconds(5);
 
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly ILogger<AuthService> _logger;
@@ -51,19 +53,19 @@ public class AuthService : IAuthService
         _currentUserService = currentUserService;
     }
 
-    public async Task<ServiceResult> RegisterAsync(RegisterDto registerDto)
+    public async Task<ServiceResult> RegisterAsync(RegisterDto registerDto, CancellationToken cancellationToken = default)
     {
         var cleanEmail = registerDto.Email.Trim().ToLowerInvariant();
         var cleanUsername = registerDto.Username.Trim();
 
         if (await _userManager.FindByEmailAsync(cleanEmail) != null)
         {
-            return ServiceResult.Failure(AuthErrors.UserAlreadyExists());
+            return ServiceResult.Failure(AuthErrors.UserAlreadyExists(), HttpStatusCode.Conflict);
         }
 
         if (await _userManager.FindByNameAsync(cleanUsername) != null)
         {
-            return ServiceResult.Failure(AuthErrors.UsernameTaken());
+            return ServiceResult.Failure(AuthErrors.UsernameTaken(), HttpStatusCode.Conflict);
         }
 
         var newUser = new ApplicationUser
@@ -73,7 +75,7 @@ public class AuthService : IAuthService
             EmailConfirmed = true
         };
 
-        await using var transaction = await _context.Database.BeginTransactionAsync();
+        await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
 
         var createResult = await _userManager.CreateAsync(newUser, registerDto.Password);
         if (!createResult.Succeeded)
@@ -88,135 +90,174 @@ public class AuthService : IAuthService
             return ServiceResult.Failure(AuthErrors.UserCreationFailed("Nie udało się przypisać roli użytkownika."));
         }
 
-        await transaction.CommitAsync();
+        await transaction.CommitAsync(cancellationToken);
 
         _logger.LogInformation("Zarejestrowano użytkownika {Email} ({Username}).", cleanEmail, cleanUsername);
         return ServiceResult.Success();
     }
 
-    
-    public async Task<ServiceResult<LoginResponse>> Login(LoginDto loginDto)
+    public async Task<ServiceResult<LoginResponse>> LoginAsync(LoginDto loginDto, CancellationToken cancellationToken = default)
     {
         var user = await FindByIdentifierAsync(loginDto.Identifier);
         if (user == null)
         {
-            return ServiceResult<LoginResponse>.Failure(AuthErrors.InvalidCredentials());
+            return ServiceResult<LoginResponse>.Failure(AuthErrors.InvalidCredentials(), HttpStatusCode.Unauthorized);
         }
 
         var result = await _signInManager.CheckPasswordSignInAsync(user, loginDto.Password, lockoutOnFailure: true);
         if (result.IsLockedOut)
         {
-            return ServiceResult<LoginResponse>.Failure("Konto zostało tymczasowo zablokowane. Spróbuj ponownie później.");
+            return ServiceResult<LoginResponse>.Failure(
+                CommonErrors.Forbidden("Konto zostało tymczasowo zablokowane. Spróbuj ponownie później."),
+                HttpStatusCode.Forbidden);
         }
 
         if (!result.Succeeded)
         {
-            return ServiceResult<LoginResponse>.Failure(AuthErrors.InvalidCredentials());
+            return ServiceResult<LoginResponse>.Failure(AuthErrors.InvalidCredentials(), HttpStatusCode.Unauthorized);
         }
 
         if (!user.EmailConfirmed)
         {
-            return ServiceResult<LoginResponse>.Failure("Twoje konto nie zostało jeszcze aktywowane. Sprawdź swoją skrzynkę e-mail.");
+            return ServiceResult<LoginResponse>.Failure(
+                CommonErrors.Forbidden("Konto wymaga dokończenia konfiguracji hasła z linku aktywacyjnego."),
+                HttpStatusCode.Forbidden);
         }
 
-        var isAdmin = await _userManager.IsInRoleAsync(user, "Administrator");
-        var refreshLifetime = isAdmin ? AdminRefreshTokenLifetime : UserRefreshTokenLifetime;
-
-        var accessToken = await GenerateJwtTokenAsync(user, AccessTokenLifetime);
-        var refreshToken = await CreateAndSaveRefreshTokenAsync(user.Id, refreshLifetime);
-
-        return ServiceResult<LoginResponse>.Success(new LoginResponse(accessToken, refreshToken));
+        var response = await IssueTokensAsync(user, cancellationToken);
+        return ServiceResult<LoginResponse>.Success(response);
     }
 
-    public async Task<ServiceResult<LoginResponse>> AdminLogin(LoginDto loginDto)
+    public async Task<ServiceResult<LoginResponse>> AdminLoginAsync(LoginDto loginDto, CancellationToken cancellationToken = default)
     {
         var user = await FindByIdentifierAsync(loginDto.Identifier);
         if (user == null)
         {
-            return ServiceResult<LoginResponse>.Failure(AuthErrors.InvalidCredentials());
+            return ServiceResult<LoginResponse>.Failure(AuthErrors.InvalidCredentials(), HttpStatusCode.Unauthorized);
         }
 
         var result = await _signInManager.CheckPasswordSignInAsync(user, loginDto.Password, lockoutOnFailure: true);
         if (result.IsLockedOut)
         {
-            return ServiceResult<LoginResponse>.Failure("Konto zostało tymczasowo zablokowane. Spróbuj ponownie później.");
+            return ServiceResult<LoginResponse>.Failure(
+                CommonErrors.Forbidden("Konto zostało tymczasowo zablokowane. Spróbuj ponownie później."),
+                HttpStatusCode.Forbidden);
         }
 
         if (!result.Succeeded)
         {
-            return ServiceResult<LoginResponse>.Failure(AuthErrors.InvalidCredentials());
+            return ServiceResult<LoginResponse>.Failure(AuthErrors.InvalidCredentials(), HttpStatusCode.Unauthorized);
         }
 
-        var isAdmin = await _userManager.IsInRoleAsync(user, "Administrator");
-        if (!isAdmin)
+        if (!await _userManager.IsInRoleAsync(user, "Administrator"))
         {
             _logger.LogWarning("Odmowa dostępu do panelu administratora dla {Identifier}.", loginDto.Identifier);
-            return ServiceResult<LoginResponse>.Failure(AuthErrors.InvalidCredentials());
+            return ServiceResult<LoginResponse>.Failure(AuthErrors.InvalidCredentials(), HttpStatusCode.Unauthorized);
         }
 
         if (!user.EmailConfirmed)
         {
-            return ServiceResult<LoginResponse>.Failure("Konto administratora nie zostało aktywowane.");
+            return ServiceResult<LoginResponse>.Failure(
+                CommonErrors.Forbidden("Konto administratora wymaga dokończenia konfiguracji hasła."),
+                HttpStatusCode.Forbidden);
         }
 
-        var accessToken = await GenerateJwtTokenAsync(user, AccessTokenLifetime);
-        var refreshToken = await CreateAndSaveRefreshTokenAsync(user.Id, AdminRefreshTokenLifetime);
-
+        var response = await IssueTokensAsync(user, cancellationToken);
         _logger.LogInformation("Administrator {Email} zalogował się do panelu.", user.Email);
-        return ServiceResult<LoginResponse>.Success(new LoginResponse(accessToken, refreshToken));
+        return ServiceResult<LoginResponse>.Success(response);
     }
 
-    public async Task<ServiceResult<LoginResponse>> RefreshTokenAsync(RefreshTokenRequestDto dto)
+    public async Task<ServiceResult<LoginResponse>> RefreshTokenAsync(RefreshTokenRequestDto dto, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(dto.RefreshToken))
         {
-            return ServiceResult<LoginResponse>.Failure("Brak tokena odświeżającego.");
+            return ServiceResult<LoginResponse>.Failure(
+                CommonErrors.Unauthorized(),
+                HttpStatusCode.Unauthorized);
         }
 
         var hashedToken = HashToken(dto.RefreshToken);
-        var existingToken = await _context.RefreshTokens
-            .Include(r => r.User)
-            .FirstOrDefaultAsync(r => r.Token == hashedToken);
+        var now = DateTime.UtcNow;
 
-        if (existingToken == null)
+        await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
+              
+        var updatedRows = await _context.RefreshTokens
+            .Where(r => r.Token == hashedToken && !r.IsRevoked && r.ExpiryDate > now)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(r => r.IsRevoked, true)
+                .SetProperty(r => r.RevokedDate, now),
+                cancellationToken);
+
+        if (updatedRows == 0)
         {
-            return ServiceResult<LoginResponse>.Failure("Nieprawidłowy token odświeżający.");
+            await transaction.RollbackAsync(cancellationToken);
+
+            var existingToken = await _context.RefreshTokens
+                .AsNoTracking()
+                .FirstOrDefaultAsync(r => r.Token == hashedToken, cancellationToken);
+
+            if (existingToken == null)
+            {
+                return ServiceResult<LoginResponse>.Failure(
+                    new ServiceError("Auth.InvalidRefreshToken", "Nieprawidłowy token odświeżający."),
+                    HttpStatusCode.Unauthorized);
+            }
+
+            if (existingToken.IsRevoked)
+            {
+                var isConcurrentDuplicate = existingToken.RevokedDate.HasValue &&
+                                            (now - existingToken.RevokedDate.Value) <= ConcurrentRefreshGraceWindow;
+
+                if (!isConcurrentDuplicate)
+                {
+                    _logger.LogWarning(
+                        "Wykryto próbę ponownego użycia unieważnionego Refresh Tokena! User ID: {UserId}. Unieważniam wszystkie sesje użytkownika.",
+                        existingToken.UserId);
+                    await RevokeAllUserRefreshTokensAsync(existingToken.UserId, cancellationToken);
+
+                    return ServiceResult<LoginResponse>.Failure(
+                        new ServiceError("Auth.TokenReuseDetected", "Wykryto naruszenie bezpieczeństwa sesji. Zaloguj się ponownie."),
+                        HttpStatusCode.Unauthorized);
+                }
+
+                return ServiceResult<LoginResponse>.Failure(
+                    new ServiceError("Auth.TokenAlreadyRotated", "Token odświeżający został już wykorzystany."),
+                    HttpStatusCode.Unauthorized);
+            }
+
+            await _context.RefreshTokens
+                .Where(r => r.Id == existingToken.Id && !r.IsRevoked)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(r => r.IsRevoked, true)
+                    .SetProperty(r => r.RevokedDate, now),
+                    cancellationToken);
+
+            return ServiceResult<LoginResponse>.Failure(
+                new ServiceError("Auth.SessionExpired", "Sesja wygasła. Zaloguj się ponownie."),
+                HttpStatusCode.Unauthorized);
         }
 
-        if (existingToken.IsRevoked)
+        var tokenOwner = await _context.RefreshTokens
+            .AsNoTracking()
+            .Where(r => r.Token == hashedToken)
+            .Select(r => r.User)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (tokenOwner == null || await _userManager.IsLockedOutAsync(tokenOwner))
         {
-            _logger.LogWarning("Wykryto próbę ponownego użycia unieważnionego Refresh Tokena! User ID: {UserId}. Unieważniam wszystkie sesje użytkownika.", existingToken.UserId);
-            await RevokeAllUserRefreshTokensAsync(existingToken.UserId);
-            return ServiceResult<LoginResponse>.Failure("Wykryto naruszenie bezpieczeństwa sesji. Zaloguj się ponownie.");
+            await transaction.RollbackAsync(cancellationToken);
+            return ServiceResult<LoginResponse>.Failure(
+                CommonErrors.Forbidden("Konto użytkownika jest zablokowane."),
+                HttpStatusCode.Forbidden);
         }
 
-        if (existingToken.ExpiryDate < DateTime.UtcNow)
-        {
-            existingToken.IsRevoked = true;
-            existingToken.RevokedDate = DateTime.UtcNow;
-            await _context.SaveChangesAsync();
-            return ServiceResult<LoginResponse>.Failure("Sesja wygasła. Zaloguj się ponownie.");
-        }
+        var response = await IssueTokensAsync(tokenOwner, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
-        var user = existingToken.User;
-        if (user == null || await _userManager.IsLockedOutAsync(user))
-        {
-            return ServiceResult<LoginResponse>.Failure("Konto użytkownika jest zablokowane.");
-        }
-
-        existingToken.IsRevoked = true;
-        existingToken.RevokedDate = DateTime.UtcNow;
-
-        var isAdmin = await _userManager.IsInRoleAsync(user, "Administrator");
-        var refreshLifetime = isAdmin ? AdminRefreshTokenLifetime : UserRefreshTokenLifetime;
-
-        var newAccessToken = await GenerateJwtTokenAsync(user, AccessTokenLifetime);
-        var newRefreshToken = await CreateAndSaveRefreshTokenAsync(user.Id, refreshLifetime);
-
-        return ServiceResult<LoginResponse>.Success(new LoginResponse(newAccessToken, newRefreshToken));
+        return ServiceResult<LoginResponse>.Success(response);
     }
-       
-    public async Task<ServiceResult> ForgotPasswordAsync(ForgotPasswordDto forgotPasswordDto)
+
+    public async Task<ServiceResult> ForgotPasswordAsync(ForgotPasswordDto forgotPasswordDto, CancellationToken cancellationToken = default)
     {
         if (FrontendOriginResolver.Resolve(_configuration, forgotPasswordDto.FrontendOrigin) is null)
         {
@@ -237,11 +278,11 @@ public class AuthService : IAuthService
         var token = await _userManager.GeneratePasswordResetTokenAsync(user);
         var callbackUrl = FrontendOriginResolver.BuildResetPasswordUrl(_configuration, token, user.Email!, forgotPasswordDto.FrontendOrigin);
 
-        await _emailService.SendPasswordResetEmailAsync(user.Email!, user.UserName ?? "użytkowniku", callbackUrl);
+        await _emailService.SendPasswordResetEmailAsync(user.Email!, user.UserName ?? "użytkowniku", callbackUrl, cancellationToken);
         return ServiceResult.Success();
     }
 
-    public async Task<ServiceResult> ResetPasswordAsync(ResetPasswordDto resetPasswordDto)
+    public async Task<ServiceResult> ResetPasswordAsync(ResetPasswordDto resetPasswordDto, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(resetPasswordDto.Email) ||
             string.IsNullOrWhiteSpace(resetPasswordDto.Token) ||
@@ -256,7 +297,7 @@ public class AuthService : IAuthService
             return ServiceResult.Failure(CommonErrors.BadRequest("Nieudana próba resetu hasła."));
         }
 
-        await using var transaction = await _context.Database.BeginTransactionAsync();
+        await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
 
         var resetResult = await _userManager.ResetPasswordAsync(user, resetPasswordDto.Token, resetPasswordDto.NewPassword);
         if (!resetResult.Succeeded)
@@ -285,14 +326,14 @@ public class AuthService : IAuthService
             await _userManager.UpdateAsync(user);
         }
 
-        await RevokeAllUserRefreshTokensAsync(user.Id);
-        await transaction.CommitAsync();
+        await RevokeAllUserRefreshTokensAsync(user.Id, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         _logger.LogInformation("Hasło i profil dla {Email} zostały pomyślnie zaktualizowane.", user.Email);
         return ServiceResult.Success();
     }
 
-    public async Task<ServiceResult<LoginResponse>> HandleExternalLoginAsync()
+    public async Task<ServiceResult<LoginResponse>> HandleExternalLoginAsync(CancellationToken cancellationToken = default)
     {
         var info = await _signInManager.GetExternalLoginInfoAsync();
         if (info == null)
@@ -304,7 +345,9 @@ public class AuthService : IAuthService
         var signInResult = await _signInManager.ExternalLoginSignInAsync(info.LoginProvider, info.ProviderKey, isPersistent: false, bypassTwoFactor: true);
         if (signInResult.IsLockedOut)
         {
-            return ServiceResult<LoginResponse>.Failure("Konto użytkownika jest zablokowane.");
+            return ServiceResult<LoginResponse>.Failure(
+                CommonErrors.Forbidden("Konto użytkownika jest zablokowane."),
+                HttpStatusCode.Forbidden);
         }
 
         ApplicationUser? user;
@@ -325,6 +368,9 @@ public class AuthService : IAuthService
             }
 
             var cleanEmail = email.Trim().ToLowerInvariant();
+
+            await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
+
             user = await _userManager.FindByEmailAsync(cleanEmail);
             if (user == null)
             {
@@ -342,11 +388,26 @@ public class AuthService : IAuthService
                     return ServiceResult<LoginResponse>.Failure(AuthErrors.UserCreationFailed());
                 }
 
-                await _userManager.AddToRoleAsync(user, "User");
+                var roleResult = await _userManager.AddToRoleAsync(user, "User");
+                if (!roleResult.Succeeded)
+                {
+                    return ServiceResult<LoginResponse>.Failure(AuthErrors.UserCreationFailed("Nie udało się przypisać roli użytkownika."));
+                }
             }
-            else if (await _userManager.IsLockedOutAsync(user))
+            else
             {
-                return ServiceResult<LoginResponse>.Failure("Konto użytkownika jest zablokowane.");
+                if (await _userManager.IsLockedOutAsync(user))
+                {
+                    return ServiceResult<LoginResponse>.Failure(
+                        CommonErrors.Forbidden("Konto użytkownika jest zablokowane."),
+                        HttpStatusCode.Forbidden);
+                }
+
+                if (!user.EmailConfirmed)
+                {
+                    user.EmailConfirmed = true;
+                    await _userManager.UpdateAsync(user);
+                }
             }
 
             var addLoginResult = await _userManager.AddLoginAsync(user, info);
@@ -354,45 +415,57 @@ public class AuthService : IAuthService
             {
                 return ServiceResult<LoginResponse>.Failure(AuthErrors.AccountLinkingFailed());
             }
+
+            await transaction.CommitAsync(cancellationToken);
         }
 
         if (await _userManager.IsLockedOutAsync(user))
         {
-            return ServiceResult<LoginResponse>.Failure("Konto użytkownika jest zablokowane.");
+            return ServiceResult<LoginResponse>.Failure(
+                CommonErrors.Forbidden("Konto użytkownika jest zablokowane."),
+                HttpStatusCode.Forbidden);
         }
 
-        var isAdmin = await _userManager.IsInRoleAsync(user, "Administrator");
-        var refreshLifetime = isAdmin ? AdminRefreshTokenLifetime : UserRefreshTokenLifetime;
-
-        var token = await GenerateJwtTokenAsync(user, AccessTokenLifetime);
-        var refreshToken = await CreateAndSaveRefreshTokenAsync(user.Id, refreshLifetime);
-        return ServiceResult<LoginResponse>.Success(new LoginResponse(token, refreshToken));
+        var response = await IssueTokensAsync(user, cancellationToken);
+        return ServiceResult<LoginResponse>.Success(response);
     }
 
-    public async Task<ServiceResult> LogoutAsync(string? refreshToken = null)
+    public async Task<ServiceResult> LogoutAsync(string? refreshToken = null, CancellationToken cancellationToken = default)
     {
         await _signInManager.SignOutAsync();
 
         if (!string.IsNullOrWhiteSpace(refreshToken))
         {
             var hashedToken = HashToken(refreshToken);
-            var tokenEntity = await _context.RefreshTokens.FirstOrDefaultAsync(r => r.Token == hashedToken);
-            if (tokenEntity != null && !tokenEntity.IsRevoked)
-            {
-                tokenEntity.IsRevoked = true;
-                tokenEntity.RevokedDate = DateTime.UtcNow;
-                await _context.SaveChangesAsync();
-            }
+            var now = DateTime.UtcNow;
+
+            await _context.RefreshTokens
+                .Where(r => r.Token == hashedToken && !r.IsRevoked)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(r => r.IsRevoked, true)
+                    .SetProperty(r => r.RevokedDate, now),
+                    cancellationToken);
         }
         else if (_currentUserService.IsAuthenticated)
         {
-            await RevokeAllUserRefreshTokensAsync(_currentUserService.UserId);
+            await RevokeAllUserRefreshTokensAsync(_currentUserService.UserId, cancellationToken);
         }
 
         return ServiceResult.Success();
     }
 
-    private async Task<string> CreateAndSaveRefreshTokenAsync(Guid userId, TimeSpan lifetime)
+    private async Task<LoginResponse> IssueTokensAsync(ApplicationUser user, CancellationToken cancellationToken)
+    {
+        var isAdmin = await _userManager.IsInRoleAsync(user, "Administrator");
+        var refreshLifetime = isAdmin ? AdminRefreshTokenLifetime : UserRefreshTokenLifetime;
+
+        var accessToken = await GenerateJwtTokenAsync(user, AccessTokenLifetime);
+        var refreshToken = await CreateAndSaveRefreshTokenAsync(user.Id, refreshLifetime, cancellationToken);
+
+        return new LoginResponse(accessToken, refreshToken);
+    }
+
+    private async Task<string> CreateAndSaveRefreshTokenAsync(Guid userId, TimeSpan lifetime, CancellationToken cancellationToken)
     {
         var randomBytes = RandomNumberGenerator.GetBytes(64);
         var rawToken = Convert.ToBase64String(randomBytes);
@@ -408,30 +481,20 @@ public class AuthService : IAuthService
         };
 
         _context.RefreshTokens.Add(refreshToken);
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(cancellationToken);
 
         return rawToken;
     }
 
-    private async Task RevokeAllUserRefreshTokensAsync(Guid userId)
+    private Task RevokeAllUserRefreshTokensAsync(Guid userId, CancellationToken cancellationToken)
     {
-        var activeTokens = await _context.RefreshTokens
-            .Where(r => r.UserId == userId && !r.IsRevoked)
-            .ToListAsync();
-
-        if (activeTokens.Count == 0)
-        {
-            return;
-        }
-
         var now = DateTime.UtcNow;
-        foreach (var t in activeTokens)
-        {
-            t.IsRevoked = true;
-            t.RevokedDate = now;
-        }
-
-        await _context.SaveChangesAsync();
+        return _context.RefreshTokens
+            .Where(r => r.UserId == userId && !r.IsRevoked)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(r => r.IsRevoked, true)
+                .SetProperty(r => r.RevokedDate, now),
+                cancellationToken);
     }
 
     private static string HashToken(string rawToken)
