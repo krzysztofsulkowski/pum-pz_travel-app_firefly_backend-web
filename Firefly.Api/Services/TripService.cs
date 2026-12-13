@@ -346,17 +346,22 @@ public class TripService : ITripService
         {
             var userId = _currentUserService.UserId;
 
-            var countries = await _context.TripCountries
+            var rawCountries = await _context.TripCountries
                 .AsNoTracking()
                 .Where(tc => tc.Trip.UserId == userId)
-                .GroupBy(tc => tc.CountryCode)
+                .Select(tc => new { tc.CountryCode, tc.CountryName, tc.IsTransitOnly })
+                .Distinct()
+                .ToListAsync(cancellationToken);
+
+            var countries = rawCountries
+                .GroupBy(tc => tc.CountryCode, StringComparer.OrdinalIgnoreCase)
                 .Select(g => new TripCountryDto(
                     g.Key,
-                    g.Select(x => x.CountryName).FirstOrDefault(n => n != null),
+                    g.Select(x => x.CountryName).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)),
                     g.All(x => x.IsTransitOnly)))
                 .OrderBy(c => c.IsTransitOnly)
                 .ThenBy(c => c.CountryCode)
-                .ToListAsync(cancellationToken);
+                .ToList();
 
             return ServiceResult<List<TripCountryDto>>.Success(countries);
         }

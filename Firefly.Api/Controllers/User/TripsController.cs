@@ -23,7 +23,7 @@ public class TripsController : FireflyBaseController
     }
 
     /// <summary>
-    /// Pobiera słownik aktywnych środków transportu (wraz z kodem technicznym oraz flagą IsRoadRoutable dla API mapowego).
+    /// Pobiera słownik aktywnych środków transportu.
     /// </summary>
     [HttpGet("transport-modes")]
     [ProducesResponseType(typeof(List<TransportModeDto>), StatusCodes.Status200OK)]
@@ -32,7 +32,7 @@ public class TripsController : FireflyBaseController
         => HandleServiceResult(await _tripService.GetTransportModesAsync(cancellationToken));
 
     /// <summary>
-    /// Pobiera unikalną listę wszystkich państw odwiedzonych lub przejechanych przez zalogowanego użytkownika (ISO 3166-1 alpha-2).
+    /// Pobiera unikalną listę wszystkich państw odwiedzonych lub przejechanych przez zalogowanego użytkownika.
     /// </summary>
     [HttpGet("visited-countries")]
     [ProducesResponseType(typeof(List<TripCountryDto>), StatusCodes.Status200OK)]
