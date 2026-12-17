@@ -13,6 +13,7 @@ public class TripDetailsDto
         : null;
     public int? TotalDurationSeconds { get; set; }
     public string? RouteGeometry { get; set; }
+    public string RoutingAttribution => global::Firefly.Api.Models.Dto.Trips.RoutingAttribution.Text;
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public List<TripStopDto> Stops { get; set; } = new();

@@ -17,17 +17,20 @@ public class TripService : ITripService
     private readonly FireflyDbContext _context;
     private readonly ICurrentUserService _currentUserService;
     private readonly ILogger<TripService> _logger;
+    private readonly IRouteService _routeService;
 
     private const string ObjectName = "Trip";
 
     public TripService(
         FireflyDbContext context,
         ICurrentUserService currentUserService,
-        ILogger<TripService> logger)
+        ILogger<TripService> logger,
+        IRouteService routeService)
     {
         _context = context;
         _currentUserService = currentUserService;
         _logger = logger;
+        _routeService = routeService;
     }
 
     public async Task<ServiceResult<List<TransportModeDto>>> GetTransportModesAsync(
@@ -175,20 +178,13 @@ public class TripService : ITripService
             return ServiceResult<TripDetailsDto>.Failure(validationError);
         }
 
+        var routeResult = await _routeService.CalculateAsync(model.Stops, cancellationToken);
+        if (routeResult.IsFailure)
+            return ServiceResult<TripDetailsDto>.Failure(routeResult.Error, routeResult.StatusCode);
+        var route = routeResult.Data;
+
         var now = DateTime.UtcNow;
         var tripId = Guid.NewGuid();
-
-        var totalDistance = model.TotalDistanceMeters
-            ?? (model.Stops.Any(s => s.DistanceFromPreviousMeters.HasValue)
-                ? model.Stops.Where(s => s.DistanceFromPreviousMeters.HasValue)
-                    .Sum(s => s.DistanceFromPreviousMeters!.Value)
-                : null);
-
-        var totalDuration = model.TotalDurationSeconds
-            ?? (model.Stops.Any(s => s.DurationFromPreviousSeconds.HasValue)
-                ? model.Stops.Where(s => s.DurationFromPreviousSeconds.HasValue)
-                    .Sum(s => s.DurationFromPreviousSeconds!.Value)
-                : null);
 
         var trip = new Trip
         {
@@ -198,15 +194,15 @@ public class TripService : ITripService
             Description = string.IsNullOrWhiteSpace(model.Description) ? null : model.Description.Trim(),
             StartDate = NormalizeUtc(model.StartDate),
             EndDate = NormalizeUtc(model.EndDate),
-            TotalDistanceMeters = totalDistance,
-            TotalDurationSeconds = totalDuration,
-            RouteGeometry = string.IsNullOrWhiteSpace(model.RouteGeometry) ? null : model.RouteGeometry.Trim(),
+            TotalDistanceMeters = model.Stops.Count == 0 ? null : route.TotalDistanceMeters,
+            TotalDurationSeconds = model.Stops.Count == 0 ? null : route.TotalDurationSeconds,
+            RouteGeometry = route.RouteGeometry,
             CreatedAt = now,
             UpdatedAt = now
         };
 
-        var stops = BuildTripStops(tripId, model.Stops, existingStopIds: null);
-        var countries = BuildTripCountries(tripId, stops, model.Countries);
+        var stops = BuildTripStops(tripId, model.Stops, route, existingStopIds: null);
+        var countries = BuildTripCountries(tripId, route.Countries);
 
         await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
         try
@@ -237,6 +233,9 @@ public class TripService : ITripService
     {
         var userId = _currentUserService.UserId;
 
+        if (!await _context.Trips.AsNoTracking().AnyAsync(t => t.Id == tripId && t.UserId == userId, cancellationToken))
+            return ServiceResult<TripDetailsDto>.NotFound(CommonErrors.NotFound(ObjectName, tripId));
+
         var validationError = await ValidateTripInputAsync(
             model.StartDate,
             model.EndDate,
@@ -247,6 +246,11 @@ public class TripService : ITripService
         {
             return ServiceResult<TripDetailsDto>.Failure(validationError);
         }
+
+        var routeResult = await _routeService.CalculateAsync(model.Stops, cancellationToken);
+        if (routeResult.IsFailure)
+            return ServiceResult<TripDetailsDto>.Failure(routeResult.Error, routeResult.StatusCode);
+        var route = routeResult.Data;
 
         await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
         try
@@ -276,21 +280,13 @@ public class TripService : ITripService
             trip.Description = string.IsNullOrWhiteSpace(model.Description) ? null : model.Description.Trim();
             trip.StartDate = NormalizeUtc(model.StartDate);
             trip.EndDate = NormalizeUtc(model.EndDate);
-            trip.TotalDistanceMeters = model.TotalDistanceMeters
-                ?? (model.Stops.Any(s => s.DistanceFromPreviousMeters.HasValue)
-                    ? model.Stops.Where(s => s.DistanceFromPreviousMeters.HasValue)
-                        .Sum(s => s.DistanceFromPreviousMeters!.Value)
-                    : null);
-            trip.TotalDurationSeconds = model.TotalDurationSeconds
-                ?? (model.Stops.Any(s => s.DurationFromPreviousSeconds.HasValue)
-                    ? model.Stops.Where(s => s.DurationFromPreviousSeconds.HasValue)
-                        .Sum(s => s.DurationFromPreviousSeconds!.Value)
-                    : null);
-            trip.RouteGeometry = string.IsNullOrWhiteSpace(model.RouteGeometry) ? null : model.RouteGeometry.Trim();
+            trip.TotalDistanceMeters = model.Stops.Count == 0 ? null : route.TotalDistanceMeters;
+            trip.TotalDurationSeconds = model.Stops.Count == 0 ? null : route.TotalDurationSeconds;
+            trip.RouteGeometry = route.RouteGeometry;
             trip.UpdatedAt = DateTime.UtcNow;
 
-            var newStops = BuildTripStops(tripId, model.Stops, existingStopIds);
-            var newCountries = BuildTripCountries(tripId, newStops, model.Countries);
+            var newStops = BuildTripStops(tripId, model.Stops, route, existingStopIds);
+            var newCountries = BuildTripCountries(tripId, route.Countries);
 
             if (newStops.Count > 0) _context.TripStops.AddRange(newStops);
             if (newCountries.Count > 0) _context.TripCountries.AddRange(newCountries);
@@ -430,6 +426,9 @@ public class TripService : ITripService
         List<TripStopInputDto> stops,
         CancellationToken cancellationToken)
     {
+        if (stops == null || stops.Count > 50 || stops.Any(s => s == null))
+            return new ServiceError("Routing.InvalidStops", "Podaj maksymalnie 50 poprawnych punktów.");
+
         var startUtc = NormalizeUtc(startDate);
         var endUtc = NormalizeUtc(endDate);
 
@@ -473,6 +472,7 @@ public class TripService : ITripService
     private static List<TripStop> BuildTripStops(
         Guid tripId,
         List<TripStopInputDto> stopInputs,
+        RoutePreviewDto route,
         HashSet<Guid>? existingStopIds)
     {
         var result = new List<TripStop>(stopInputs.Count);
@@ -500,86 +500,28 @@ public class TripService : ITripService
                 LocationName = string.IsNullOrWhiteSpace(input.LocationName) ? null : input.LocationName.Trim(),
                 Latitude = input.Latitude,
                 Longitude = input.Longitude,
-                CountryCode = string.IsNullOrWhiteSpace(input.CountryCode)
-                    ? null
-                    : input.CountryCode.Trim().ToUpperInvariant(),
-                CountryName = string.IsNullOrWhiteSpace(input.CountryName) ? null : input.CountryName.Trim(),
+                CountryCode = route.Stops[i].CountryCode,
+                CountryName = route.Stops[i].CountryName,
                 ExternalPlaceId = string.IsNullOrWhiteSpace(input.ExternalPlaceId) ? null : input.ExternalPlaceId.Trim(),
                 ArrivalDate = NormalizeUtc(input.ArrivalDate),
                 DepartureDate = NormalizeUtc(input.DepartureDate),
                 TransportModeId = input.TransportModeId,
-                DistanceFromPreviousMeters = input.DistanceFromPreviousMeters,
-                DurationFromPreviousSeconds = input.DurationFromPreviousSeconds
+                DistanceFromPreviousMeters = route.Stops[i].DistanceFromPreviousMeters,
+                DurationFromPreviousSeconds = route.Stops[i].DurationFromPreviousSeconds
             });
         }
 
         return result;
     }
 
-    private static List<TripCountry> BuildTripCountries(
-        Guid tripId,
-        List<TripStop> stops,
-        List<TripCountryInputDto>? explicitCountries)
-    {
-        var countriesByCode = new Dictionary<string, TripCountry>(StringComparer.OrdinalIgnoreCase);
-
-        // Kraje wynikające bezpośrednio z przystanków 
-        foreach (var stop in stops)
+    private static List<TripCountry> BuildTripCountries(Guid tripId, List<TripCountryDto> countries)
+        => countries.Select(country => new TripCountry
         {
-            if (string.IsNullOrWhiteSpace(stop.CountryCode)) continue;
-
-            var code = stop.CountryCode.Trim().ToUpperInvariant();
-            if (!countriesByCode.TryGetValue(code, out var existing))
-            {
-                countriesByCode[code] = new TripCountry
-                {
-                    TripId = tripId,
-                    CountryCode = code,
-                    CountryName = stop.CountryName,
-                    IsTransitOnly = false
-                };
-            }
-            else if (string.IsNullOrWhiteSpace(existing.CountryName) && !string.IsNullOrWhiteSpace(stop.CountryName))
-            {
-                existing.CountryName = stop.CountryName;
-            }
-        }
-
-        // Dodatkowe kraje przekazane z integracji mapowej 
-        if (explicitCountries != null)
-        {
-            foreach (var country in explicitCountries)
-            {
-                if (string.IsNullOrWhiteSpace(country.CountryCode)) continue;
-
-                var code = country.CountryCode.Trim().ToUpperInvariant();
-                if (!countriesByCode.TryGetValue(code, out var existing))
-                {
-                    countriesByCode[code] = new TripCountry
-                    {
-                        TripId = tripId,
-                        CountryCode = code,
-                        CountryName = string.IsNullOrWhiteSpace(country.CountryName) ? null : country.CountryName.Trim(),
-                        IsTransitOnly = country.IsTransitOnly
-                    };
-                }
-                else
-                {
-                    if (!country.IsTransitOnly)
-                    {
-                        existing.IsTransitOnly = false;
-                    }
-
-                    if (string.IsNullOrWhiteSpace(existing.CountryName) && !string.IsNullOrWhiteSpace(country.CountryName))
-                    {
-                        existing.CountryName = country.CountryName.Trim();
-                    }
-                }
-            }
-        }
-
-        return countriesByCode.Values.ToList();
-    }
+            TripId = tripId,
+            CountryCode = country.CountryCode,
+            CountryName = country.CountryName,
+            IsTransitOnly = country.IsTransitOnly
+        }).ToList();
 
     private static DateTime? NormalizeUtc(DateTime? value)
     {

@@ -23,7 +23,8 @@ public class TransportModeSeeder
             new() { Code = "bus", Name = "Autobus", IsRoadRoutable = true, SortOrder = 4, IsActive = true },
             new() { Code = "train", Name = "Pociąg", IsRoadRoutable = false, SortOrder = 5, IsActive = true },
             new() { Code = "plane", Name = "Samolot", IsRoadRoutable = false, SortOrder = 6, IsActive = true },
-            new() { Code = "ferry", Name = "Prom / Statek", IsRoadRoutable = false, SortOrder = 7, IsActive = true }
+            new() { Code = "ferry", Name = "Prom / Statek", IsRoadRoutable = false, SortOrder = 7, IsActive = true },
+            new() { Code = "other", Name = "Inny", IsRoadRoutable = false, SortOrder = 8, IsActive = true }
         };
 
         var existingCodes = await _context.TransportModes

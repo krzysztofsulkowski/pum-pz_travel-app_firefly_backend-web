@@ -6,6 +6,7 @@ using Firefly.Api.Services.Email;
 using Firefly.Api.Services.Interfaces;
 using Firefly.Api.Services.Storage;
 using Firefly.Api.Services.Trips;
+using Firefly.Api.Services.Routing;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.UI.Services;
@@ -154,6 +155,19 @@ public static class ServiceCollectionExtensions
 
         services.AddRateLimiter(options =>
         {
+            foreach (var (name, limit) in new[] { ("PlacesPolicy", 30), ("RoutePreviewPolicy", 10) })
+            {
+                options.AddPolicy(name, context => RateLimitPartition.GetFixedWindowLimiter(
+                    context.User.TryGetUserId()?.ToString() ?? GetClientIpKey(context),
+                    _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = limit,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0,
+                        AutoReplenishment = true
+                    }));
+            }
+
             options.AddPolicy("LoginPolicy", httpContext =>
                 RateLimitPartition.GetFixedWindowLimiter(
                     partitionKey: GetClientIpKey(httpContext),
@@ -246,6 +260,17 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IEmailSender, EmailSender>();
         services.AddScoped<IProfileService, ProfileService>();
         services.AddScoped<ITripService, TripService>();
+        services.Configure<RoutingSettings>(configuration.GetSection("Routing"));
+        services.AddSingleton<CountryLookup>();
+        services.AddSingleton<IGeoapifyClient, GeoapifyClient>();
+        services.AddScoped<IRouteService, RouteService>();
+        services.AddHttpClient("Geoapify", client =>
+        {
+            client.BaseAddress = new Uri("https://api.geoapify.com/v1/");
+            client.Timeout = Timeout.InfiniteTimeSpan;
+            client.MaxResponseContentBufferSize = 8 * 1024 * 1024;
+        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RemoveAllLoggers(); // Provider credentials are query parameters; never log request URIs.
 
         services.Configure<FileStorageSettings>(configuration.GetSection(FileStorageSettings.SectionName));
         services.AddHttpClient<IFileStorageService, FileStorageService>();

@@ -23,6 +23,7 @@ public class CreateTripDto
 
     public string? RouteGeometry { get; set; }
 
+    [Required, MaxLength(50)]
     public List<TripStopInputDto> Stops { get; set; } = new();
 
     public List<TripCountryInputDto>? Countries { get; set; }
@@ -49,6 +50,7 @@ public class UpdateTripDto
 
     public string? RouteGeometry { get; set; }
 
+    [Required, MaxLength(50)]
     public List<TripStopInputDto> Stops { get; set; } = new();
 
     public List<TripCountryInputDto>? Countries { get; set; }

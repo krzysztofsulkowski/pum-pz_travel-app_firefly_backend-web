@@ -3,6 +3,7 @@ using Firefly.Api.Models.Dto.Trips;
 using Firefly.Api.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace Firefly.Api.Controllers;
 
@@ -16,11 +17,27 @@ namespace Firefly.Api.Controllers;
 public class TripsController : FireflyBaseController
 {
     private readonly ITripService _tripService;
+    private readonly IRouteService _routeService;
 
-    public TripsController(ITripService tripService)
+    public TripsController(ITripService tripService, IRouteService routeService)
     {
         _tripService = tripService;
+        _routeService = routeService;
     }
+
+    /// <summary>Oblicza trasę bez zapisu. Transport punktu opisuje odcinek od poprzedniego punktu.</summary>
+    /// <remarks>GeoJSON WGS84 używa kolejności longitude, latitude. Dane są ponownie obliczane przy zapisie.</remarks>
+    [HttpPost("route-preview"), EnableRateLimiting("RoutePreviewPolicy")]
+    [ProducesResponseType(typeof(RoutePreviewDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    [ProducesResponseType(StatusCodes.Status502BadGateway)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    [ProducesResponseType(StatusCodes.Status504GatewayTimeout)]
+    public async Task<IActionResult> PreviewRoute([FromBody] RoutePreviewRequestDto model, CancellationToken cancellationToken)
+        => HandleServiceResult(await _routeService.CalculateAsync(model.Stops, cancellationToken));
 
     /// <summary>
     /// Pobiera słownik aktywnych środków transportu.
@@ -60,12 +77,16 @@ public class TripsController : FireflyBaseController
         => HandleServiceResult(await _tripService.GetTripByIdAsync(tripId, cancellationToken));
 
     /// <summary>
-    /// Tworzy nową podróż wraz z listą punktów.
+    /// Tworzy podróż. Dystans, czas, geometria i państwa są obliczane przez backend.
     /// </summary>
     [HttpPost]
     [ProducesResponseType(typeof(TripDetailsDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(StatusCodes.Status502BadGateway)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    [ProducesResponseType(StatusCodes.Status504GatewayTimeout)]
     public async Task<IActionResult> CreateTrip([FromBody] CreateTripDto model, CancellationToken cancellationToken)
     {
         var result = await _tripService.CreateTripAsync(model, cancellationToken);
@@ -78,13 +99,17 @@ public class TripsController : FireflyBaseController
     }
 
     /// <summary>
-    /// Aktualizuje wybraną podróż, jej punkty oraz listę państw.
+    /// Aktualizuje podróż i ponownie oblicza metryki, geometrię oraz państwa przed zapisem.
     /// </summary>
     [HttpPut("{tripId:guid}")]
     [ProducesResponseType(typeof(TripDetailsDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(StatusCodes.Status502BadGateway)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    [ProducesResponseType(StatusCodes.Status504GatewayTimeout)]
     public async Task<IActionResult> UpdateTrip(
         [FromRoute] Guid tripId,
         [FromBody] UpdateTripDto model,
