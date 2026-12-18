@@ -7,6 +7,91 @@ Projekt zespołowy 2026/2027.
 ## Test GitHub Flow
 Test zabezpieczenia gałęzi main.
 
+## Statystyki podróżnicze (Issue #9, kontrakt dla Mobile #16)
+
+`GET /api/trips/statistics` zwraca statystyki **wyłącznie zalogowanego użytkownika**.
+Wymaga `Authorization: Bearer <access-token>`; nie przyjmuje identyfikatora innego
+użytkownika. Opcjonalne `?year=2026` ogranicza wynik do roku 1–9999.
+
+```json
+{
+  "year": 2026,
+  "tripCount": 3,
+  "visitedCountryCount": 2,
+  "placeCount": 8,
+  "totalDistanceKilometers": 150.25,
+  "distanceByTransportKilometers": {
+    "car": 100,
+    "plane": 0,
+    "train": 30.25,
+    "other": 20
+  }
+}
+```
+
+Przykład ilustruje kontrakt; brak podróży zwraca HTTP 200 z zerami i wszystkimi
+czterema polami transportu. Bez filtra `year` ma wartość `null`. Kilometry są
+liczbami zmiennoprzecinkowymi bez zaokrąglania do prezentacji; Mobile #16 powinien
+formatować je dopiero w interfejsie.
+
+- **Lata zgodne z globalną mapą mobilną #14/#15:** podróż jest uwzględniana, gdy
+  jej zakres lat zawiera wybrany rok, włącznie z obydwoma końcami. Przy jednej dacie
+  używa się jej roku; bez obu dat rekord występuje tylko w całej historii. Do każdego
+  pasującego roku wchodzi cała podróż, jej punkty, kraje i dystans — bez proporcjonalnego
+  podziału odcinków. Daty punktów i data utworzenia nie zastępują dat podróży.
+- **Wyjazdy i miejsca:** `tripCount` obejmuje także starsze podróże bez punktów.
+  `placeCount` oznacza liczbę zapisanych punktów; powtórne wizyty i punkty o tej samej
+  nazwie/lokalizacji są liczone osobno, zgodnie z liczbą punktów na mapie.
+- **Kraje:** unikalne, znormalizowane kody z zapisanych `TripCountries`, z co najmniej
+  jednym `isTransitOnly=false` w wybranych podróżach. Sam tranzyt nie zwiększa wyniku.
+  Brak zapisanych krajów daje zero; mobilka nie powinna wykrywać ich ponownie.
+- **Dystans:** zapisane dodatnie, skończone dystanse odcinków przy punktach o
+  `orderIndex>0`. Środek transportu punktu oznacza odcinek przyjazdowy. Zachowany kod
+  transportu jest używany także po dezaktywacji środka transportu w słowniku.
+  `car`, `plane`, `train` mają własne pola; pieszo, rower, autobus, prom, `other`,
+  nieznany kod i brak transportu trafiają do `other`.
+- **Starsze metryki:** dla każdej podróży dystans to większa z sumy poprawnych
+  odcinków i poprawnego `TotalDistanceMeters`. Ewentualna nadwyżka zapisanego dystansu
+  całkowitego ponad przypisane odcinki trafia do `other`. Dzięki temu zachowujemy
+  dystans rekordów bez punktów i nie zaniżamy znanych odcinków. Null, zero, ujemne
+  i nieskończone metryki nie dodają dystansu. Nie ma podwójnego zliczania; podział
+  sumuje się do dystansu całkowitego z dokładnością liczb zmiennoprzecinkowych.
+
+HTTP 400 oznacza niepoprawny rok (także tekst zamiast liczby), 401 brak poprawnej
+tożsamości, a 500 błąd odczytu danych w istniejącym formacie ProblemDetails
+(`type=/errors/Server.DataProcessingError`, bez szczegółów wewnętrznych).
+Swagger/OpenAPI `/swagger/v1/swagger.json` opisuje parametry, DTO i statusy.
+Przy błędzie klient powinien zachować komunikat/ponowienie zamiast przedstawiać zera.
+
+Obliczenia korzystają wyłącznie z zapisanych danych: **bez Geoapify, trasowania,
+geokodowania, nowych zależności i migracji**. Trzy agregujące zapytania SQL obejmują
+tylko właściciela i wybrany zakres, korzystają z istniejących indeksów użytkownika
+i powiązań podróży, nie pobierają geometrii ani pełnych encji i nie zależą od
+limitów stronicowania listy. Wynik jest liczony przy każdym żądaniu, bez cache.
+
+Testy statystyk domyślnie używają SQLite w pamięci. Aby sprawdzić rzeczywiste SQL
+PostgreSQL, ustaw `FIREFLY_TEST_POSTGRES` na połączenie do **osobnej, tymczasowej
+instancji testowej** i uruchom `dotnet test Firefly.Api.Tests/Firefly.Api.Tests.csproj`.
+Użytkownik testowy bazy musi móc tworzyć bazy i rozszerzenie `pg_trgm`. Każdy test
+tworzy losową bazę `firefly_statistics_tests_<guid>` i usuwa wyłącznie tę bazę po
+zakończeniu. Nie kieruj testów do instancji produkcyjnej lub współdzielonej.
+TestServer nie uruchamia `Program.cs`, migracji, seederów ani integracji zewnętrznych.
+
+Ręcznie na środowisku testowym: porównaj całą historię i wybrany rok, podróż
+wieloletnią, jedną/brak dat, powtórne punkty, kraj odwiedzony po tranzycie oraz
+starszy dystans bez punktów. Po edycji/usunięciu podróży pobierz statystyki ponownie.
+Sprawdź też brak JWT i `?year=0`/`?year=abc`. Produkcyjnej bazy nie trzeba uruchamiać.
+
+Weryfikacja Issue #9: kompilacja API i testów poprawna; **41 testów** pełnej regresji
+przeszło (nowe testy statystyk na izolowanym PostgreSQL 17), dodatkowo **9 testów
+statystyk** przeszło na SQLite. Sprawdzono rzeczywisty kontrakt HTTP i OpenAPI,
+własność danych, błędy, anulowanie, stare rekordy, granice lat i trzy zapytania SQL
+dla 205 podróży. Formatowanie zmienionych plików zweryfikowano przez
+`dotnet format --verify-no-changes --no-restore --include ...`. Pozostały istniejące
+ostrzeżenia nullable/przestarzałego API oraz NuGet NU1902/NU1903 dotyczące używanych
+wcześniej pakietów; nie aktualizowano zależności w ramach tego Issue. Testy nie
+uruchamiały właściwej aplikacji ani produkcyjnej bazy.
+
 ## Routing i wyszukiwanie miejsc (Issue #8)
 
 API oblicza metryki i geometrię podróży oraz kraje odwiedzone/tranzytowe.
@@ -65,8 +150,8 @@ dotnet run --project Firefly.Api/Firefly.Api.csproj --launch-profile http
 **Uwaga:** istniejący start API automatycznie wykonuje migracje i seedowanie.
 Przed `dotnet run` sprawdź konfigurację docelowej lokalnej bazy. Testy nie uruchamiają
 `Program.cs`, migracji ani usług zewnętrznych. Używają mockowanego HTTP,
-osadzonych granic, TestServer oraz wyłącznie tymczasowej bazy SQLite w pamięci
-do sprawdzenia zapisu/edycji; nie zastępują testów integracyjnych PostgreSQL.
+osadzonych granic i TestServer. Testy routingu korzystają z SQLite w pamięci;
+testy statystyk obsługują również izolowany PostgreSQL opisany wyżej.
 Solucja zawiera też projekt Docker Compose; zwykłe CLI najlepiej kierować na `.csproj`.
 
 ### Kontrakty dla klientów
