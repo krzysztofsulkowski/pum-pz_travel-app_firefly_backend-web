@@ -25,6 +25,22 @@ public class TripsController : FireflyBaseController
         _routeService = routeService;
     }
 
+    /// <summary>Pobiera statystyki podróży zalogowanego użytkownika dla całej historii lub roku.</summary>
+    /// <remarks>
+    /// Rok obejmuje pełne podróże przecinające ten rok, zgodnie z globalną mapą mobilną.
+    /// Przy jednej dacie używany jest jej rok; podróże bez dat są tylko w całej historii.
+    /// Miejsca oznaczają zapisane punkty, także powtórne wizyty. Kraje wyłącznie tranzytowe są pomijane.
+    /// Dystanse w kilometrach pochodzą z zapisu, bez ponownego trasowania i proporcjonalnego podziału między lata.
+    /// Pozostałe obejmują także nieznany transport i nieprzypisany dystans starszych rekordów.
+    /// </remarks>
+    [HttpGet("statistics")]
+    [ProducesResponseType(typeof(TripStatisticsDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status500InternalServerError)]
+    public async Task<IActionResult> GetMyStatistics([FromQuery] TripStatisticsQueryDto query, CancellationToken cancellationToken)
+        => HandleServiceResult(await _tripService.GetMyStatisticsAsync(query.Year, cancellationToken));
+
     /// <summary>Oblicza trasę bez zapisu. Transport punktu opisuje odcinek od poprzedniego punktu.</summary>
     /// <remarks>GeoJSON WGS84 używa kolejności longitude, latitude. Dane są ponownie obliczane przy zapisie.</remarks>
     [HttpPost("route-preview"), EnableRateLimiting("RoutePreviewPolicy")]

@@ -6,6 +6,7 @@ namespace Firefly.Api.Services.Interfaces;
 
 public interface ITripService
 {
+    Task<ServiceResult<TripStatisticsDto>> GetMyStatisticsAsync(int? year, CancellationToken cancellationToken = default);
     Task<ServiceResult<List<TransportModeDto>>> GetTransportModesAsync(CancellationToken cancellationToken = default);
     Task<ServiceResult<PagedResult<TripListItemDto>>> GetMyTripsAsync(PagedQueryDto query, CancellationToken cancellationToken = default);
     Task<ServiceResult<TripDetailsDto>> GetTripByIdAsync(Guid tripId, CancellationToken cancellationToken = default);

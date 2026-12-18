@@ -33,6 +33,98 @@ public class TripService : ITripService
         _routeService = routeService;
     }
 
+    public async Task<ServiceResult<TripStatisticsDto>> GetMyStatisticsAsync(int? year, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            if (!_currentUserService.IsAuthenticated || _currentUserService.UserId == Guid.Empty)
+                return ServiceResult<TripStatisticsDto>.Failure(CommonErrors.Unauthorized(), HttpStatusCode.Unauthorized);
+            if (year is < 1 or > 9999)
+                return ServiceResult<TripStatisticsDto>.Failure(CommonErrors.BadRequest("Rok musi należeć do zakresu 1–9999."), HttpStatusCode.BadRequest);
+
+            var userId = _currentUserService.UserId;
+            var trips = _context.Trips.AsNoTracking().Where(t => t.UserId == userId);
+            if (year.HasValue)
+            {
+                var start = new DateTime(year.Value, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                trips = trips.Where(t => (t.EndDate ?? t.StartDate) >= start);
+                if (year.Value < 9999)
+                {
+                    var end = start.AddYears(1);
+                    trips = trips.Where(t => (t.StartDate ?? t.EndDate) < end);
+                }
+            }
+
+            var stops = _context.TripStops.AsNoTracking().Where(s => trips.Select(t => t.Id).Contains(s.TripId));
+            var legs = stops.Where(s => s.OrderIndex > 0 && s.DistanceFromPreviousMeters > 0 && s.DistanceFromPreviousMeters <= double.MaxValue);
+            var legTotals = legs.GroupBy(s => s.TripId).Select(g => new
+            {
+                TripId = g.Key,
+                Meters = g.Sum(s => s.DistanceFromPreviousMeters ?? 0)
+            });
+            var perTrip = from trip in trips
+                          join leg in legTotals on trip.Id equals leg.TripId into joined
+                          from leg in joined.DefaultIfEmpty()
+                          select new
+                          {
+                              Known = (double?)leg.Meters ?? 0,
+                              Stored = trip.TotalDistanceMeters > 0 && trip.TotalDistanceMeters <= double.MaxValue
+                                  ? trip.TotalDistanceMeters.Value : 0
+                          };
+            var totals = await perTrip.GroupBy(_ => 1).Select(g => new
+            {
+                TripCount = g.Count(),
+                Meters = g.Sum(t => t.Known > t.Stored ? t.Known : t.Stored),
+                Unassigned = g.Sum(t => t.Stored > t.Known ? t.Stored - t.Known : 0)
+            }).SingleOrDefaultAsync(cancellationToken);
+
+            var countryCount = await _context.TripCountries.AsNoTracking()
+                .Where(c => !c.IsTransitOnly && trips.Select(t => t.Id).Contains(c.TripId))
+                .Select(c => c.CountryCode.Trim().ToUpper()).Where(code => code.Length == 2)
+                .Distinct().CountAsync(cancellationToken);
+            var transport = await stops.GroupBy(s => s.TransportMode != null &&
+                    (s.TransportMode.Code == "car" || s.TransportMode.Code == "plane" || s.TransportMode.Code == "train")
+                        ? s.TransportMode.Code : "other")
+                .Select(g => new
+                {
+                    Code = g.Key,
+                    Places = g.Count(),
+                    Meters = g.Sum(s => s.OrderIndex > 0 && s.DistanceFromPreviousMeters > 0 && s.DistanceFromPreviousMeters <= double.MaxValue
+                        ? s.DistanceFromPreviousMeters.Value : 0)
+                }).ToListAsync(cancellationToken);
+            double Kilometers(string code) => (transport.FirstOrDefault(t => t.Code == code)?.Meters ?? 0) / 1000;
+            return ServiceResult<TripStatisticsDto>.Success(new()
+            {
+                Year = year,
+                TripCount = totals?.TripCount ?? 0,
+                VisitedCountryCount = countryCount,
+                PlaceCount = transport.Sum(t => t.Places),
+                TotalDistanceKilometers = (totals?.Meters ?? 0) / 1000,
+                DistanceByTransportKilometers = new()
+                {
+                    Car = Kilometers("car"),
+                    Plane = Kilometers("plane"),
+                    Train = Kilometers("train"),
+                    Other = Kilometers("other") + (totals?.Unassigned ?? 0) / 1000
+                }
+            });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return ServiceResult<TripStatisticsDto>.Failure(CommonErrors.Unauthorized(), HttpStatusCode.Unauthorized);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Błąd podczas pobierania statystyk podróży.");
+            return ServiceResult<TripStatisticsDto>.Failure(
+                CommonErrors.DataProcessingError("Błąd pobierania statystyk podróży."), HttpStatusCode.InternalServerError);
+        }
+    }
+
     public async Task<ServiceResult<List<TransportModeDto>>> GetTransportModesAsync(
         CancellationToken cancellationToken = default)
     {
