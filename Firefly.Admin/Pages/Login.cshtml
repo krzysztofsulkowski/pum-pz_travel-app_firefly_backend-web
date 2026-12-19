@@ -1,0 +1,22 @@
+@page
+@model LoginModel
+@{ ViewData["Title"] = "Logowanie administratora"; }
+<div class="login-screen">
+    <div class="brand-stage" aria-hidden="true">
+        <div class="stars">@for (var i = 0; i < 23; i++) { <img src="~/images/light.svg" alt="" /> }</div>
+        <div class="brand login-brand"><img src="~/images/login-mark.svg" alt="" /><span class="brand-name">Firefly</span><span class="brand-tagline">dziennik podróży</span></div>
+    </div>
+    <section class="login-card" aria-labelledby="login-title">
+        <h1 id="login-title">LOGOWANIE</h1>
+        <form method="post" data-busy>
+            <input type="hidden" asp-for="ReturnUrl" />
+            <div asp-validation-summary="All" class="validation" role="alert"></div>
+            <label asp-for="Input.Identifier">adres e-mail lub nazwa użytkownika</label>
+            <input asp-for="Input.Identifier" autocomplete="username" autofocus maxlength="256" required />
+            <label asp-for="Input.Password">hasło</label>
+            <input asp-for="Input.Password" type="password" value="" autocomplete="current-password" maxlength="1024" required />
+            <p class="login-hint">Panel dostępny wyłącznie dla administratorów.</p>
+            <button type="submit" class="button primary" data-busy-label="LOGOWANIE…">ZALOGUJ SIĘ</button>
+        </form>
+    </section>
+</div>

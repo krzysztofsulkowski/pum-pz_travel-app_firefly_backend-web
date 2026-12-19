@@ -1,0 +1,7 @@
+@page
+@model LogoutModel
+@{ ViewData["Title"] = "Wylogowanie"; }
+<section class="logout-card">
+    <h1>WYLOGUJ SIĘ</h1><p>Czy na pewno chcesz się wylogować?</p>
+    <form method="post" data-busy><a asp-page="/Users/Index" class="button outlined">ANULUJ</a><button type="submit" class="button primary">WYLOGUJ SIĘ</button></form>
+</section>

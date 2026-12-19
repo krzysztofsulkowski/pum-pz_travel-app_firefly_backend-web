@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="pl">
+<head>
+    <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@ViewData["Title"] · Firefly</title>
+    <link rel="stylesheet" href="~/css/site.css" asp-append-version="true" />
+    <script src="~/js/site.js" asp-append-version="true" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#content">Przejdź do treści</a>
+@if (User.Identity?.IsAuthenticated == true)
+{
+    <div class="admin-shell">
+        <aside class="sidebar" aria-label="Nawigacja panelu">
+            <a class="brand sidebar-brand" asp-page="/Users/Index" aria-label="Firefly — panel administratora">
+                <img src="~/images/sidebar-mark.svg" alt="" />
+                <span class="brand-name">Firefly</span><span class="brand-tagline">dziennik podróży</span>
+            </a>
+            <nav><a class="nav-item active" asp-page="/Users/Index">UŻYTKOWNICY</a><span class="nav-item disabled" aria-disabled="true">LOGI APLIKACJI <small>wkrótce</small></span></nav>
+            <div class="sidebar-footer"><p class="account">@User.Identity.Name</p><a class="button outlined" asp-page="/Logout">WYLOGUJ SIĘ</a></div>
+        </aside>
+        <main id="content" class="admin-content">@RenderBody()</main>
+    </div>
+}
+else
+{
+    <main id="content">@RenderBody()</main>
+}
+</body>
+</html>
