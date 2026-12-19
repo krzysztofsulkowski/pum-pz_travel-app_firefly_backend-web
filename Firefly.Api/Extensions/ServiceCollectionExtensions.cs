@@ -155,7 +155,7 @@ public static class ServiceCollectionExtensions
 
         services.AddRateLimiter(options =>
         {
-            foreach (var (name, limit) in new[] { ("PlacesPolicy", 30), ("RoutePreviewPolicy", 10) })
+            foreach (var (name, limit) in new[] { ("PlacesPolicy", 30), ("RoutePreviewPolicy", 10), ("CommunitySearchPolicy", 30), ("CommunityReadPolicy", 60) })
             {
                 options.AddPolicy(name, context => RateLimitPartition.GetFixedWindowLimiter(
                     context.User.TryGetUserId()?.ToString() ?? GetClientIpKey(context),
@@ -260,6 +260,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IEmailSender, EmailSender>();
         services.AddScoped<IProfileService, ProfileService>();
         services.AddScoped<ITripService, TripService>();
+        services.AddScoped<ICommunityService, CommunityService>();
         services.Configure<RoutingSettings>(configuration.GetSection("Routing"));
         services.AddSingleton<CountryLookup>();
         services.AddSingleton<IGeoapifyClient, GeoapifyClient>();

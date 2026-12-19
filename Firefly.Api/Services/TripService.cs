@@ -194,24 +194,7 @@ public class TripService : ITripService
                 .ThenBy(t => t.Id)
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
-                .Select(t => new TripListItemDto
-                {
-                    Id = t.Id,
-                    Title = t.Title,
-                    Description = t.Description,
-                    StartDate = t.StartDate,
-                    EndDate = t.EndDate,
-                    TotalDistanceMeters = t.TotalDistanceMeters,
-                    TotalDurationSeconds = t.TotalDurationSeconds,
-                    StopsCount = t.Stops.Count(),
-                    Countries = t.Countries
-                        .OrderBy(c => c.IsTransitOnly)
-                        .ThenBy(c => c.CountryCode)
-                        .Select(c => new TripCountryDto(c.CountryCode, c.CountryName, c.IsTransitOnly))
-                        .ToList(),
-                    CreatedAt = t.CreatedAt,
-                    UpdatedAt = t.UpdatedAt
-                })
+                .Select(TripProjections.ListItem)
                 .ToListAsync(cancellationToken);
 
             return ServiceResult<PagedResult<TripListItemDto>>.Success(new PagedResult<TripListItemDto>
@@ -468,47 +451,7 @@ public class TripService : ITripService
         return await _context.Trips
             .AsNoTracking()
             .Where(t => t.Id == tripId && t.UserId == userId)
-            .Select(t => new TripDetailsDto
-            {
-                Id = t.Id,
-                Title = t.Title,
-                Description = t.Description,
-                StartDate = t.StartDate,
-                EndDate = t.EndDate,
-                TotalDistanceMeters = t.TotalDistanceMeters,
-                TotalDurationSeconds = t.TotalDurationSeconds,
-                RouteGeometry = t.RouteGeometry,
-                CreatedAt = t.CreatedAt,
-                UpdatedAt = t.UpdatedAt,
-                Stops = t.Stops
-                    .OrderBy(s => s.OrderIndex)
-                    .Select(s => new TripStopDto
-                    {
-                        Id = s.Id,
-                        OrderIndex = s.OrderIndex,
-                        Name = s.Name,
-                        Description = s.Description,
-                        LocationName = s.LocationName,
-                        Latitude = s.Latitude,
-                        Longitude = s.Longitude,
-                        CountryCode = s.CountryCode,
-                        CountryName = s.CountryName,
-                        ExternalPlaceId = s.ExternalPlaceId,
-                        ArrivalDate = s.ArrivalDate,
-                        DepartureDate = s.DepartureDate,
-                        TransportModeId = s.TransportModeId,
-                        TransportModeCode = s.TransportMode != null ? s.TransportMode.Code : null,
-                        TransportModeName = s.TransportMode != null ? s.TransportMode.Name : null,
-                        DistanceFromPreviousMeters = s.DistanceFromPreviousMeters,
-                        DurationFromPreviousSeconds = s.DurationFromPreviousSeconds
-                    })
-                    .ToList(),
-                Countries = t.Countries
-                    .OrderBy(c => c.IsTransitOnly)
-                    .ThenBy(c => c.CountryCode)
-                    .Select(c => new TripCountryDto(c.CountryCode, c.CountryName, c.IsTransitOnly))
-                    .ToList()
-            })
+            .Select(TripProjections.Details)
             .FirstOrDefaultAsync(cancellationToken);
     }
 
