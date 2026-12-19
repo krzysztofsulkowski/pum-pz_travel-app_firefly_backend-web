@@ -343,3 +343,115 @@ produkcyjnego ani współdzielonego. Nie uruchamiają startowych migracji/seeder
 Ręcznie sprawdź na dwóch kontach: wyszukanie publicznej nazwy, stronicowanie,
 otwarcie profilu i mapy podróży, zmianę profilu na prywatny oraz ponowny
 odczyt tych samych URL (403), a także brak możliwości edycji cudzej podróży.
+
+## Panel administratora — Issue #11
+
+`Firefly.Admin` to osobna aplikacja ASP.NET Core Razor Pages (.NET 10), bez
+nowych bibliotek i bez bezpośredniego dostępu do bazy. Ekran logowania i układ
+panelu wykorzystują makiety zespołu, lokalne fonty z licencjami OFL i SVG.
+Widok `/Users` jest zabezpieczonym miejscem na przyszły moduł #12; nie pobiera
+listy użytkowników ani nie udostępnia operacji CRUD. Logi aplikacji, edycja
+profilu, rejestracja, OAuth i reset hasła nie są implementowane w tym zadaniu.
+
+### Uruchomienie lokalne
+
+Wymagany SDK .NET 10 i zaufany certyfikat deweloperski HTTPS dla `localhost`.
+Sprawdzenie certyfikatu: `dotnet dev-certs https --check`. Jeśli nie jest
+zaufany, właściciel komputera może świadomie nadać zaufanie poleceniem
+`dotnet dev-certs https --trust`; nie wyłączaj walidacji TLS w przeglądarce ani
+w HttpClient.
+
+Przed startem API wskaż **lokalną/testową bazę** w dotychczasowej konfiguracji.
+API automatycznie wykonuje migracje i seedowanie. Nie wskazuj bazy produkcyjnej.
+Administrator jest tworzony przez istniejący AdminSeeder z prywatnych ustawień
+`ADMIN_EMAIL`, `ADMIN_USERNAME` (domyślnie `admin`) i `ADMIN_PASSWORD`, tylko
+gdy rola nie ma jeszcze administratora. Nie ma nowych domyślnych haseł.
+
+Uruchom w dwóch terminalach z katalogu repozytorium:
+
+```powershell
+dotnet run --project Firefly.Api/Firefly.Api.csproj --no-launch-profile --urls https://localhost:7106
+dotnet run --project Firefly.Admin/Firefly.Admin.csproj --launch-profile https
+```
+
+Panel: **https://localhost:7181/Login**. Domyślne API:
+`https://localhost:7106/api/`. Adres można zmienić przez `Api__BaseUrl`, np.
+dla już uruchomionego, zgodnego API deweloperskiego:
+
+```powershell
+$env:Api__BaseUrl = 'http://127.0.0.1:5140/api/'
+dotnet run --project Firefly.Admin/Firefly.Admin.csproj --launch-profile https
+```
+
+HTTP do API jest dopuszczony wyłącznie dla loopback w Development; panel nadal
+używa HTTPS. W pozostałych środowiskach API musi mieć HTTPS. Nie są akceptowane
+userinfo, query, fragment ani adres bez końcowego `/api/`. Przekierowania
+HttpClient są wyłączone. API musi pochodzić z tej wersji #11 — starsza wersja
+bez `admin-session` nie umożliwi dostępu. Panel nie ładuje repozytoryjnego `.env`;
+korzysta ze standardowej konfiguracji ASP.NET Core i zmiennych środowiskowych.
+
+### Autoryzacja i sesja
+
+- Logowanie wykorzystuje **POST `/api/authentication/admin-login`**, istniejący
+  AuthService/Identity, blokadę nieudanych logowań i LoginPolicy (5/min/IP API).
+  Hasła, role i konta nie są obsługiwane drugim, równoległym mechanizmem.
+- Nowy **GET `/api/authentication/admin-session`** wymaga JWT i aktualnej roli
+  `Administrator`, potwierdzonego konta oraz braku aktywnej blokady w bazie.
+  Zwraca tylko `id` i `userName`, 401 bez sesji albo 403 po utracie uprawnień.
+  Ta sama polityka chroni istniejące `/api/admin-panel/users/*`.
+- Nowe JWT administratorów zawierają standardowy claim stempla bezpieczeństwa
+  Identity. Zmiana stempla (np. hasła) blokuje takie JWT na endpointach
+  administracyjnych. Starsze JWT bez tego claimu nadal wymagają aktualnej roli
+  i braku blokady, do upływu dotychczasowego terminu ważności. API zwykłych
+  użytkowników zachowuje dotychczasowy kontrakt.
+- Przeglądarka otrzymuje wyłącznie chronione ciasteczko sesji
+  `__Host-Firefly.Admin`: `HttpOnly`, `Secure`, `SameSite=Strict`, bez Domain,
+  Path `/`. JWT i refresh token pozostają w pamięci serwera, nie w HTML,
+  localStorage, sessionStorage ani JavaScript. Cookie ma charakter sesyjny,
+  a bilet uwierzytelnienia ma bezwzględny limit 4 godzin, bez sliding renewal.
+- Każdy odczyt chronionego widoku ponownie sprawdza `admin-session`. Po 401
+  następuje pojedyncze odświeżenie przez istniejący `refresh-token` i ponowna
+  kontrola roli; operacje jednej sesji są serializowane, aby nie ścigać rotacji
+  refresh tokena. 403, niepoprawne dane, błąd lub niedostępność API usuwają
+  lokalną sesję i wymagają ponownego logowania — brak dostępu z cache roli.
+- Wylogowanie wymaga potwierdzenia oraz POST z tokenem anty-CSRF. Usuwa sesję
+  serwera i ciasteczko oraz próbuje unieważnić refresh token przez istniejący
+  `logout`. Nawet przy awarii API stare ciasteczko nie przywraca dostępu.
+  GET `/Logout` tylko pokazuje potwierdzenie. ReturnUrl dopuszcza wyłącznie
+  lokalne przekierowania.
+- Formularze Razor Pages mają ochronę anty-CSRF. Odpowiedzi używają `no-store`,
+  CSP bez inline script/style, frame-ancestors none, nosniff i no-referrer;
+  powrót z bfcache ponownie ładuje widok. JWT i refresh token nie trafiają do
+  URL ani formularzy; token anty-CSRF pozostaje standardowym polem formularza.
+
+Magazyn sesji jest lokalny dla pojedynczej instancji, z limitem 1024 wpisów;
+restart lub usunięcie wpisu kończy sesję. Przy wielu replikach potrzebny byłby uzgodniony
+wspólny magazyn lub przypięcie sesji. Klucze ASP.NET Core Data Protection są
+przechowywane poza repozytorium zgodnie z konfiguracją środowiska; wdrożenie
+musi zapewnić ich bezpieczną trwałość i ochronę. Nie dodano infrastruktury
+rozproszonej ani migracji bazy danych.
+
+### Weryfikacja
+
+```powershell
+dotnet build Firefly.Api.Tests/Firefly.Api.Tests.csproj -c Release
+dotnet test Firefly.Api.Tests/Firefly.Api.Tests.csproj --filter 'FullyQualifiedName~Admin'
+```
+
+`AdminIdentityTests` używa rzeczywistego Identity/JWT na izolowanej bazie;
+`AdminPanelTests` uruchamia Razor Pages i atrapę HTTP API. Obejmują odmowę
+zwykłemu użytkownikowi, odebranie roli po wydaniu JWT, blokadę, usunięcie konta,
+zmianę stempla, idempotencję seederów, CSRF, brak ujawnienia tokenów/hasła,
+rotację przy równoległych żądaniach, wylogowanie i restart pamięci sesji.
+Pełną regresję PostgreSQL uruchamiaj zgodnie z istniejącą instrukcją
+`FIREFLY_TEST_POSTGRES`, wyłącznie na dedykowanym serwerze testowym.
+
+Ręcznie w przeglądarce: zwykły użytkownik/nieprawidłowe hasło → brak dostępu;
+administrator → szkielet panelu; wylogowanie → ponowny GET `/Users` wymaga
+logowania. Na kontach testowych odbierz rolę albo zablokuj konto przy otwartym
+panelu i odśwież — widok musi zniknąć. Sprawdź również małe okno i powiększenie.
+
+Mechanizmy formularzy i kontroli sesji wykorzystują standardowe funkcje
+[Razor Pages](https://learn.microsoft.com/aspnet/core/razor-pages/?view=aspnetcore-10.0),
+[anty-CSRF](https://learn.microsoft.com/aspnet/core/security/anti-request-forgery?view=aspnetcore-10.0)
+i [ValidatePrincipal](https://learn.microsoft.com/dotnet/api/microsoft.aspnetcore.authentication.cookies.cookieauthenticationevents.validateprincipal).
