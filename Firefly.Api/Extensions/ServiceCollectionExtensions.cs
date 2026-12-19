@@ -8,6 +8,7 @@ using Firefly.Api.Services.Storage;
 using Firefly.Api.Services.Trips;
 using Firefly.Api.Services.Routing;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.UI.Services;
 using Microsoft.AspNetCore.RateLimiting;
@@ -89,6 +90,10 @@ public static class ServiceCollectionExtensions
             };
         });
 
+        services.AddAuthorization(options => options.AddPolicy(CurrentAdministratorRequirement.Policy,
+            policy => policy.RequireAuthenticatedUser().RequireRole("Administrator")
+                .AddRequirements(new CurrentAdministratorRequirement())));
+        services.AddScoped<IAuthorizationHandler, CurrentAdministratorHandler>();
         return services;
     }
 

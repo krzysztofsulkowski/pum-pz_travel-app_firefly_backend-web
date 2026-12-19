@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.RateLimiting;
 using System.Net;
+using System.Security.Claims;
 
 namespace Firefly.Api.Controllers;
 
@@ -65,6 +66,16 @@ public class AuthController : FireflyBaseController
     [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     public async Task<IActionResult> AdminLogin([FromBody] LoginDto loginDto, CancellationToken cancellationToken)
         => HandleServiceResult(await _authService.AdminLoginAsync(loginDto, cancellationToken));
+
+    /// <summary>Potwierdza aktualny dostęp administratora na podstawie JWT oraz roli i blokady konta w bazie.</summary>
+    [HttpGet("admin-session")]
+    [Authorize(Policy = CurrentAdministratorRequirement.Policy)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType(typeof(AdminSessionDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    public ActionResult<AdminSessionDto> AdminSession()
+        => Ok(new AdminSessionDto(User.FindFirstValue(ClaimTypes.NameIdentifier)!, User.Identity?.Name ?? string.Empty));
 
     /// <summary>
     /// Odświeża token dostępu (JWT) przy użyciu ważnego refresh tokena (z rotacją tokena).

@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace Firefly.Api.Controllers.Admin;
 
 [ApiController]
-[Authorize(Roles = "Administrator")]
+[Authorize(Policy = Firefly.Api.Services.Auth.CurrentAdministratorRequirement.Policy)]
 [Route("api/admin-panel/users")]
 [Produces("application/json")]
 public class UserManagementController : FireflyBaseController

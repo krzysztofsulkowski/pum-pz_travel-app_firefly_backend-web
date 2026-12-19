@@ -180,7 +180,7 @@ public class AuthService : IAuthService
         var now = DateTime.UtcNow;
 
         await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
-              
+
         var updatedRows = await _context.RefreshTokens
             .Where(r => r.Token == hashedToken && !r.IsRevoked && r.ExpiryDate > now)
             .ExecuteUpdateAsync(setters => setters
@@ -537,6 +537,8 @@ public class AuthService : IAuthService
         };
 
         var userRoles = await _userManager.GetRolesAsync(user);
+        if (userRoles.Contains("Administrator") && user.SecurityStamp != null)
+            claims.Add(new Claim("AspNet.Identity.SecurityStamp", user.SecurityStamp));
         foreach (var role in userRoles)
         {
             claims.Add(new Claim(ClaimTypes.Role, role));
