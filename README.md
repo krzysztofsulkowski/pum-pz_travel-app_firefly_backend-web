@@ -268,3 +268,78 @@ trasę samochodową Berlin–Wiedeń (CZ jako tranzyt), ten sam lot (bez CZ),
 mapę GeoJSON i atrybucję, zapis/edycję oraz podróż bez punktów.
 Zweryfikuj brak dostępu do cudzej podróży i reakcję klienta na błędy API.
 Testy offline nie potwierdzają dostępności, kwoty konta ani dokładności żywego dostawcy.
+
+## Społeczność i profile publiczne — Backend #10 / Mobile #17
+
+Wszystkie endpointy wymagają JWT (`Authorization: Bearer ...`). Wykorzystują
+aktualne `IsPublic`; nie wywołują Geoapify ani nie przeliczają zapisanych tras.
+
+| GET | Odpowiedź 200 |
+| --- | --- |
+| `/api/community/users?query=alice&page=1&pageSize=20` | `PagedResult<PublicProfileDto>` — wyszukiwanie wyłącznie publicznych nazw użytkownika. |
+| `/api/community/users/{userId}` | `PublicProfileDto`: wyłącznie `id`, `userName`, nullable `avatarUrl`, `isPublic=true`. |
+| `/api/community/users/{userId}/trips?page=1&pageSize=20` | `PagedResult<TripListItemDto>` — istniejący kontrakt listy podróży, bez geometrii. |
+| `/api/community/users/{userId}/trips/{tripId}` | Istniejący `TripDetailsDto`, w tym uporządkowane `stops`, `countries` i zapisana geometria. |
+| `/api/community/users/{userId}/trips/{tripId}/route` | `tripId`, nullable `routeGeometry`, `routingAttribution`. |
+
+`query` ma 2–100 znaków po usunięciu skrajnych spacji. Wyszukiwanie fragmentu
+nazwy nie rozróżnia wielkości liter; `%`, `_` i `\` są znakami dosłownymi.
+Nie wyszukuje po adresie e-mail. `page`: 1–1000000, domyślnie 1;
+`pageSize`: 1–100, domyślnie 20. Obie listy zwracają obiekt:
+
+```json
+{
+  "items": [],
+  "totalCount": 0,
+  "page": 1,
+  "pageSize": 20,
+  "hasMore": false
+}
+```
+
+Profile są sortowane po znormalizowanej nazwie, następnie `id`; podróże po
+`createdAt` malejąco, następnie `id`. Lista nie pobiera geometrii z bazy.
+`routeGeometry` to istniejący **JSON-string GeoJSON FeatureCollection**,
+WGS84 `[longitude, latitude]`, a nie obiekt JSON. Brak zapisanej geometrii
+(np. starsza podróż) oznacza 200 z `routeGeometry=null`. Punkty i kolory
+transportu można odczytać z istniejącego kontraktu szczegółów/GeoJSON.
+Klient musi zachować atrybucję dostawców mapy oraz `routingAttribution`.
+
+### Prywatność i błędy
+
+Widoczność jest odczytywana z bazy przy każdym żądaniu, także dla szczegółów
+i samej geometrii oraz przy bezpośrednim podaniu identyfikatorów. Odpowiedzi
+mają `Cache-Control: no-store`. Profil prywatny zwraca **403** z
+`type=/errors/Community.ProfilePrivate`, bez danych profilu i podróży.
+Nieistniejący profil/podróż albo podróż innego właściciela zwraca **404**.
+Prywatny profil nie pojawia się w wyszukiwaniu. Ten sam warunek obowiązuje
+właściciela korzystającego z endpointów społeczności; własne dane pozostają
+dostępne przez istniejące `/api/profile` i `/api/trips`.
+
+Publiczny DTO nie zawiera e-maila, numeru telefonu, ról ani pól logowania.
+Zmiana widoczności przez istniejące `PATCH /api/profile/visibility` blokuje
+kolejne odczyty. Mobile #17 powinien usuwać wyświetlany/zapamiętany podgląd po
+403; serwer nie może wycofać danych pobranych wcześniej przez odbiorcę.
+Endpointy społeczności są wyłącznie do odczytu. Nie rozszerzają uprawnień
+do zapisu/usuwania cudzych podróży w istniejącym API.
+
+Wyszukiwanie ma limit 30 żądań/min/użytkownika, odczyty współdzielą limit
+60/min/użytkownika. Dodatkowo obowiązuje dotychczasowy globalny limit
+60/min/IP. Limity są lokalne dla procesu; klient powinien stosować debounce,
+anulować nieaktualne wyszukiwania i unikać natychmiastowych powtórek po 429.
+400 oznacza błędne parametry, 401 brak poprawnej sesji, 429 przekroczenie
+limitu, 500 błąd odczytu. Błędy serwisowe używają istniejącego ProblemDetails;
+walidacja modelu zwraca ValidationProblemDetails. 401/429 mogą mieć puste body.
+Kontrakty i kody odpowiedzi są dostępne w OpenAPI.
+
+Nie są wymagane nowe sekrety, zależności ani migracje. Testy obejmują
+prywatność, zmianę widoczności bez odświeżenia śledzonej encji, paginację,
+kontrakty HTTP/OpenAPI, limity, brak ujawniania prywatnych pól i brak zmian
+uprawnień właściciela. Trzy testy wyszukiwania wymagają izolowanego PostgreSQL
+przez `FIREFLY_TEST_POSTGRES` (ILIKE); pozostałe działają również na SQLite.
+Testy tworzą i usuwają własne losowo nazwane bazy — nie wskazuj serwera
+produkcyjnego ani współdzielonego. Nie uruchamiają startowych migracji/seedera API.
+
+Ręcznie sprawdź na dwóch kontach: wyszukanie publicznej nazwy, stronicowanie,
+otwarcie profilu i mapy podróży, zmianę profilu na prywatny oraz ponowny
+odczyt tych samych URL (403), a także brak możliwości edycji cudzej podróży.
